@@ -208,7 +208,7 @@ void Reset_Handler(void)
 	}
 
 	USB_Shutdown();
-	SLEEP_S(2);
+	SLEEP_M(20);
 
 	LED1_OFF;
 	// Turn GPIO clocks off

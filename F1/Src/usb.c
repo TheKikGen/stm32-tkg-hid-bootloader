@@ -27,6 +27,7 @@
 #include <stdlib.h>
 #include <stdbool.h>
 #include "common.h"
+#include "config.h"
 #include "usb.h"
 #include "hid.h"
 

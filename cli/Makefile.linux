@@ -1,28 +1,39 @@
 ###########################################
-# Simple Makefile for TKG-FLASH HID program
+# Makefile for TKG-FLASH HID program
 #
 # LINUX PLATFORM
 #
 # TheKikGen Labs
-# 2021-01-20
 ###########################################
 
-CC=gcc
-CFLAGS=-c -Wall
-LDFLAGS=
-SOURCES   = tkg-flash.c rs232.c hidapi/linux/hid.c
-OBJS      = $(COBJS)
-LIBS_UDEV = `pkg-config libudev --libs` -lrt -lpthread
-LIBS      = $(LIBS_UDEV)
+CC ?= gcc
+CFLAGS = -c -Wall -std=gnu99
+LDFLAGS = -no-pie
+
+# Check whether to use libusb-1.0 (default) or libudev
+HAS_LIBUSB := $(shell pkg-config --exists libusb-1.0 && echo 1 || echo 0)
+HAS_LIBUDEV := $(shell pkg-config --exists libudev && echo 1 || echo 0)
+
+ifeq ($(HAS_LIBUSB),1)
+SOURCES   = tkg-flash.c hidapi/libusb/hid.c
+LIBS      = `pkg-config libusb-1.0 --libs` -lrt -lpthread
 INCLUDES ?= -I./hidapi/hidapi -I../hidapi `pkg-config libusb-1.0 --cflags`
+else ifeq ($(HAS_LIBUDEV),1)
+SOURCES   = tkg-flash.c hidapi/linux/hid.c
+LIBS      = `pkg-config libudev --libs` -lrt -lpthread
+INCLUDES ?= -I./hidapi/hidapi -I../hidapi
+else
+$(error Neither libusb-1.0 nor libudev development packages found)
+endif
 
 OBJECTS=$(SOURCES:.c=.o)
 
 EXECUTABLE = binaries_dist/tkg-flash
 
-all: $(SOURCES) $(EXECUTABLE)
+all: $(EXECUTABLE)
 
 $(EXECUTABLE): $(OBJECTS)
+	@mkdir -p binaries_dist
 	$(CC) $(LDFLAGS) $(OBJECTS) $(LIBS) -o $@
 
 .c.o:

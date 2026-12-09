@@ -3,14 +3,16 @@ https://github.com/TheKikGen/stm32-tkg-hid-bootloader/releases
 
 [![Donate](https://img.shields.io/badge/Donate-PayPal-green.svg)](https://www.paypal.com/cgi-bin/webscr?cmd=_donations&business=thekikgen@gmail.com&lc=FR&item_name=Donation+to+TheKikGen+projects&no_note=0&cn=&currency_code=EUR&bn=PP-DonationsBF:btn_donateCC_LG.gif:NonHosted)
 
-# STM32F10x TKG-HID-BOOTLOADER
+# STM32F1 & STM32F4 TKG-HID-BOOTLOADER
 
-This is a HID (Human Interface Device) driverless booloader for the STM32F10x family line, including the famous Bluepill.  It was inspired by [the original project](https://github.com/bootsector/stm32-hid-bootloader) from bootsector, but also from the derivated [HID Bootloader](https://github.com/Serasidis/STM32_HID_Bootloader) from Vassilis Serasidis.
+This is a lightweight HID (Human Interface Device) driverless bootloader for the **STM32F10x** (Cortex-M3, e.g. Bluepill) and **STM32F4xx** (Cortex-M4, e.g. Blackpill F401/F411, Discovery F407) families.
 
-However this bootloader is not compatible anymore due to a lot of enhancements, code optimizations and bug corrections.
+It was inspired by [the original project](https://github.com/bootsector/stm32-hid-bootloader) from bootsector and Vassilis Serasidis' derivated version, with deep optimizations, hardening and full F4 porting.
 
-The bootloader **supports transparently low-medium and high density devices without recompilation**. 
-The tkg-hid-bootloader doesn't use any ST libraries, but only CMSIS SDK. So, its size is under 4 Kbytes (2 high density pages), allowing more space for user programs (user flash memory starts at 0x08001000).  
+- **No bulky HAL libraries**: Written in bare-metal register-level C with CMSIS SDK for minimal size and maximum reliability.
+- **STM32F1**: Footprint under 3 KB (fits in 4 KB allocated / 2 high-density pages). User application starts at `0x08001000`.
+- **STM32F4**: Footprint under 3.5 KB (fits in Sector 0 16 KB). User application starts at Sector 1 (`0x08004000`). Native internal USB OTG FS D+ pull-up software disconnect (`DCTL.SDIS`).
+- **Reliable USB enumeration**: Active hardware/software disconnect pulse (SE0) on startup to guarantee re-enumeration across all hubs and operating systems; full support for HID class requests (`SET_IDLE`, `SET_PROTOCOL`, etc.).  
 
 It was not possible (reasonable) to keep the size under the 2K ( 1 HD flash page) because before jumping to the user application, the bootloader must ensure that the current state of the MCU is correctly initialized. Depending on your own hardware, and GPIO settings, that size can vary, and we can't change everytime the "rom start" address in the linking process. So 4K is a good compromize between size and code quality, and will let room for new enhancements.
 
@@ -20,11 +22,10 @@ Since version 3.10, a xor checksum control is done at the end of the flashing pr
 
 # Entering the bootloader
 
-* "Double push" on the reset button
-* "DTR reset" method when flashing with TKG-FLASH if the right com port is given to toggle DTR (not always reliable)
-* BOOT1 set to HIGH (permanent with jumper set fro ultimate case !)
-* Writing the value **0x424C** in the DR10 backup register (ex : from your own firmware before rebooting) 
-* A START command from TKG-Flash tool
+* "Double push" on the reset button (resetting during the initial LED blinking phase arms the bootloader)
+* BOOT1 set to HIGH (permanent jumper override)
+* Writing the value **0x424C** in the backup register (`BKP->DR10` on F1, `RTC->BKP0R` on F4) before software reset
+* An active START command from `tkg-flash` CLI or the Web Firmware Updater
 
 
 <img alt="TKG Bootloader logic" style="border-width:0" src="https://github.com/TheKikGen/stm32-tkg-hid-bootloader/blob/master/doc/TKG-HID-BOOTLOADER%20LOGIC.png?raw=true" /></a>
@@ -49,35 +50,32 @@ Build : 3.210120.1702
   -d=16 -d=32   : hexa dump sectors by 16 or 32 bytes line length.
   -ide          : ide embedded, no progression bar, basic info.
   -o=<n>        : offset the default flash start page of 1-255 page(s)
-  -p=<com port> : serial com port used to toggle DTR for MCU reset.
   -sim          : flashing simulation.
   -w=<time s>   : HID device waiting time (10s default).
 
   Examples :
-  tkg-flash myfirmare.bin -p=COM4 -w=30
-  tkg-flash myfirmare.bin -d=16 -s
+  tkg-flash myfirmware.bin -w=30
+  tkg-flash myfirmware.bin -d=16 -sim
 
 ``````
 
 The TKG-FLASH tool has the following features :
-* "DTR reset" capability if a com port is passed in the command line with the "-p" option
-* "embedded" mode, less verbose, when tkg-flash must be integrated in the Arduino IDE (see below).
-* Waiting time parameter to adjust the waiting time for toggling DTR serial port and  HID device to be ready (10s default)
-* Flashing simulation allowing the exact same behaviour but without writing the firmware to the flash memory
-* Dump firmware file feature
-* Page offset parameter to change the jump address. 
-
-The page offset allows you to flash a firmware that was not linked with the tkg-hid-bootloader FLASH_BASE_ADDRESS at 0x08001000.  For example, a firmware compiled with the stm32duino bootloader upload method will be linked with a base address at 0x08002000. So to make the bootloader to load that firmware at the right address, you can offset of 2 pages for a high density device (2048 * 2 =  0x1000 bytes per pages), or 4 for a medium density one ( 4 x 1024 = 0x1000 bytes par page). 
+* Direct driverless USB HID communication (VID: 0x1209, PID: 0xBEBA)
+* "embedded" mode (`-ide`), less verbose, when tkg-flash is integrated in IDEs
+* Configurable HID device wait timeout (`-w=<seconds>`, default 10s)
+* Flashing simulation (`-sim`) verifying transmission and checksum without writing Flash
+* Hexadecimal dump verification (`-d=16`, `-d=32`)
+* Page/block offset parameter (`-o=<n>`) to customize application base address
 
 Examples :
 
-To flash myfirmware.bin under windows, using COM1 DTR as reset method :
+To flash myfirmware.bin with a 30-second detection timeout :
            
-    tkg-flash myfirmware.bin -p=COM1
+    tkg-flash myfirmware.bin -w=30
 
-To do the same under Linux, with an offset of 2 pages :
+To flash under Linux with an offset of 2 pages :
 
-    tkg-flash myfirmware.bin -p=ttyACM0s -o=2
+    tkg-flash myfirmware.bin -o=2
 
 To get informations from a device in bootloader mode :
 
@@ -199,7 +197,7 @@ tools.tkg_hid_upload.path.linux={runtime.hardware.path}/tools/linux
 tools.tkg_hid_upload.path.linux64={runtime.hardware.path}/tools/linux64
 tools.tkg_hid_upload.upload.params.verbose=-d
 tools.tkg_hid_upload.upload.params.quiet=n
-tools.tkg_hid_upload.upload.pattern="{path}/{cmd}" "{build.path}/{build.project_name}.bin" -p={serial.port.file} -w=15 -ide
+tools.tkg_hid_upload.upload.pattern="{path}/{cmd}" "{build.path}/{build.project_name}.bin" -w=15 -ide
 ``````
 and copy the tkg-flash tool in the Arduino\hardware\Arduino_STM32\tool\(your platform).   
 
@@ -214,33 +212,97 @@ Under Linux, and Mac-OSX, you probaly need to :
 
 You need to restart the Arduino IDE to see your changes.
 
-# Make an Arduino application to reboot in bootloader mode
+# Rebooting into Bootloader from User Firmware
 
-When the board is booting, the bootloader checks the value **0x424C** in the DR10 backup register to eventually enter in bootloader mode.
-To write this value from your own application, you can use the following example:  
+When the board powers on or resets, the bootloader inspects the backup register for the magic word **0x424C** (`MAGIC_WORD1`). If present, it directly enters bootloader mode.
 
-``````
- #define BOOT_BTL_REGISTER     DR10
-///////////////////////////////////////////////////////////////////////////////
-// Set magic bootloader mode
-///////////////////////////////////////////////////////////////////////////////
-void BootLoaderMode()
+### For STM32F1 (Bluepill, Maple Mini, etc.):
+``````c
+void RebootToBootloader_F1(void)
 {
-   // Write the Magic word bootloader
+    /* Enable PWR and BKP peripheral clocks */
+    RCC->APB1ENR |= (RCC_APB1ENR_BKPEN | RCC_APB1ENR_PWREN);
+    /* Enable write access to backup domain */
+    PWR->CR |= PWR_CR_DBP;
 
-   RCC_BASE->APB1ENR |=  (RCC_APB1ENR_BKPEN | RCC_APB1ENR_PWREN) ;
-   // Enable write access to the backup registers and the RTC
-   PWR_BASE->CR |= PWR_CR_DBP;
+    /* Write magic word to DR10 */
+    BKP->DR10 = 0x424C;
 
-   // write register
-   BKP_BASE->BOOT_BTL_REGISTER = 0x424C;
+    /* Lock backup domain & disable clocks */
+    PWR->CR &= ~PWR_CR_DBP;
+    RCC->APB1ENR &= ~(RCC_APB1ENR_BKPEN | RCC_APB1ENR_PWREN);
 
-   // Disable write
-   PWR_BASE->CR &= ~PWR_CR_DBP;
-   RCC_BASE->APB1ENR &=  ~(RCC_APB1ENR_BKPEN | RCC_APB1ENR_PWREN) ;
-
-   // Reset
-   nvic_sys_reset();
+    /* Software reset */
+    NVIC_SystemReset();
 }
+``````
+
+### For STM32F4 (Blackpill F401/F411, Discovery F407, etc.):
+``````c
+void RebootToBootloader_F4(void)
+{
+    /* Enable PWR peripheral clock */
+    RCC->APB1ENR |= RCC_APB1ENR_PWREN;
+    /* Enable write access to backup domain */
+    PWR->CR |= PWR_CR_DBP;
+
+    /* Write magic word to RTC Backup Register 0 */
+    RTC->BKP0R = 0x424C;
+
+    /* Lock backup domain & disable clock */
+    PWR->CR &= ~PWR_CR_DBP;
+    RCC->APB1ENR &= ~RCC_APB1ENR_PWREN;
+
+    /* Software reset */
+    NVIC_SystemReset();
+}
+``````
+
+# User Application Linker Scripts and Memory Offsets
+
+To run your user firmware with this bootloader, the application binary must be linked to start after the bootloader flash reservation:
+
+| Family | Bootloader Allocated Size | User Flash Base Address (`USER_ADDR`) | Linker Script Origin |
+| :--- | :--- | :--- | :--- |
+| **STM32F1** (F103) | 4 KB (2 High-Density pages) | `0x08001000` | `rom (rx) : ORIGIN = 0x08001000, LENGTH = <FLASH_SIZE> - 4K` |
+| **STM32F4** (F401/F411/F407) | 16 KB (Sector 0) | `0x08004000` | `rom (rx) : ORIGIN = 0x08004000, LENGTH = <FLASH_SIZE> - 16K` |
+
+### STM32F4 Application Linker Script Example (e.g. BlackPill STM32F401CC - 256K Flash / 64K RAM):
+``````ld
+MEMORY
+{
+  RAM   (xrw) : ORIGIN = 0x20000000, LENGTH = 64K
+  FLASH (rx)  : ORIGIN = 0x08004000, LENGTH = 240K  /* 256K - 16K (Sector 0) */
+}
+``````
+Remember to relocate the vector table at application startup in `main()`:
+``````c
+SCB->VTOR = 0x08004000;
+``````
+
+# Building the Bootloader Binaries
+
+### STM32F1:
+``````bash
+cd F1
+bash make_all.sh
+# Binaries are exported to F1/bootloader_only_binaries/
+``````
+
+### STM32F4:
+``````bash
+cd F4
+bash make_all.sh
+# Binaries are exported to F4/bootloader_only_binaries/
+``````
+
+### CLI Flasher (`tkg-flash`):
+``````bash
+cd cli
+# Compile for Linux (requires libusb-1.0-dev or libudev-dev)
+make
+# Cross-compile for Windows (requires i686-w64-mingw32-gcc)
+make -f Makefile.win
+# Binaries are exported to cli/binaries_dist/
 ``````
 

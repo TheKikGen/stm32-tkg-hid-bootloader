@@ -477,6 +477,10 @@ void USB_EPHandler(uint16_t status)
 					USB_SendData(0, (uint16_t *) &DeviceStatus, 2);
 					break;
 
+				case USB_REQUEST_CLEAR_FEATURE:
+					USB_SendData(0, 0, 0);
+					break;
+
 				case USB_REQUEST_GET_CONFIGURATION:
 					USB_SendData(0, (uint16_t *) &DeviceConfigured, 1);
 					break;
@@ -486,12 +490,12 @@ void USB_EPHandler(uint16_t status)
 					USB_SendData(0, 0, 0);
 					break;
 
-				case USB_REQUEST_GET_INTERFACE:
+				case USB_REQUEST_GET_INTERFACE: /* Also HID_REQUEST_SET_IDLE (0x0A) */
+				case USB_REQUEST_SET_INTERFACE: /* Also HID_REQUEST_SET_PROTOCOL (0x0B) */
 					USB_SendData(0, 0, 0);
 					break;
 
 				default:
-					USB_SendData(0, 0, 0);
 					SET_TX_STATUS(ENDP0, EP_TX_STALL);
 					break;
 				}

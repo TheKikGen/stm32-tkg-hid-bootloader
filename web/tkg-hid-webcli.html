@@ -74,7 +74,7 @@ footer{margin-top:10px; text-align:center; color:var(--muted); font-size:11px}
       <div class="logo">KG</div>
       <div>
         <div class="title">The KikGen Labs - HID Bootloader - Web firmware updater</div>
-        <div class="subtitle">A client for the STM32F10x TKG-HID-BOOTLOADER</div>
+        <div class="subtitle">A client for the STM32F1 / STM32F4 TKG-HID-BOOTLOADER</div>
       </div>
     </div>
     <div class="kbd version">Release 1.0</div>
@@ -214,10 +214,10 @@ function setBootInfoUI(){
 }
 
 function isValidMsp(v){
-  return v >= 0x20000000 && v < 0x20020000;
+  return (v >= 0x20000000 && v <= 0x20040000) || (v >= 0x10000000 && v <= 0x10010000);
 }
 function isValidResetHandler(v){
-  return v >= 0x08000000 && v < 0x08100000;
+  return (v >= 0x08000000 && v < 0x08200000) && ((v & 1) === 1);
 }
 
 function updateFlashButtonState(){

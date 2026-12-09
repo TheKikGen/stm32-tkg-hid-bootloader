@@ -1,34 +1,36 @@
 ###########################################
-# Simple Makefile for TKG-FLASH HID program
+# Makefile for TKG-FLASH HID program
 #
 # WINDOWS PLATFORM
 # To cross compile for windows, install mingw32
 #
 # TheKikGen Labs
-# 2021-01-20
 ###########################################
 
-CC=i686-w64-mingw32-gcc
+CC = i686-w64-mingw32-gcc
 ifeq ($(OS),Windows_NT)
-	CC=gcc
+    CC = gcc
 endif
-CFLAGS=-c -Wall
-LDFLAGS=
-SOURCES   = tkg-flash.c rs232.c hidapi/windows/hid.c
-OBJS      = $(COBJS)
+CFLAGS = -c -Wall
+LDFLAGS =
+SOURCES   = tkg-flash.c hidapi/windows/hid.c
 LIBS      = -lsetupapi -lhid
 INCLUDES ?= -I./hidapi/hidapi -I../hidapi
 
-OBJECTS=$(SOURCES:.c=.o)
+OBJECTS = tkg-flash-win.o hid-win.o
 
 EXECUTABLE = binaries_dist/tkg-flash.exe
 
-all: $(SOURCES) $(EXECUTABLE)
+all: $(EXECUTABLE)
 
 $(EXECUTABLE): $(OBJECTS)
+	@mkdir -p binaries_dist
 	$(CC) $(LDFLAGS) $(OBJECTS) $(LIBS) -o $@
 
-.c.o:
+tkg-flash-win.o: tkg-flash.c
+	$(CC) $(CFLAGS) $(INCLUDES) $< -o $@
+
+hid-win.o: hidapi/windows/hid.c
 	$(CC) $(CFLAGS) $(INCLUDES) $< -o $@
 
 clean:

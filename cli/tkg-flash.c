@@ -53,7 +53,6 @@ __ __| |           |  /_) |     ___|             |           |
 #include <stdint.h>
 #include <stdbool.h>
 #include <hidapi.h>
-#include "rs232.h"
 #include "build_number_defines.h"
 
 // Headers needed for sleeping.
@@ -69,9 +68,6 @@ __ __| |           |  /_) |     ___|             |           |
 
 // HID read timeout in milliseconds
 #define HID_READ_TIMEOUT 1000000
-
-// Serial port RETRY
-#define SERIAL_PORT_RETRY 5
 
 /* Maximum packet size. Must be a multiple of 1024 (128 USB packets)  */
 #define HID_TX_SIZE    65
@@ -97,9 +93,6 @@ typedef enum {
   CMD_NOT_A_CMD   = 0XFF
 } BTLCommand_t ;
 
-#define BAUD_RATE 115200
-#define PORT_MODE '8','N','1',0
-//serial.Serial(maple_path, baudrate=115200, xonxoff=1)
 
 // HID device handle
 hid_device *HidDeviceHandle = NULL;
@@ -117,8 +110,6 @@ uint8_t USBTimeout = 10;
 ////////////////////////////////////////////////////////////////////////////////
 // Functions prototypes
 ////////////////////////////////////////////////////////////////////////////////
-
-int serial_init(char *);
 
 ////////////////////////////////////////////////////////////////////////////////
 // Functions
@@ -207,11 +198,10 @@ static void ShowHelp() {
   printf("  -d=16 -d=32   : hexa dump sectors by 16 or 32 bytes line length.\n");
   printf("  -ide          : ide embedded, no progression bar, basic info.\n");
   printf("  -o=<n>        : offset the default flash start page of 1-255 page(s)\n");
-  printf("  -p=<com port> : serial com port used to toggle DTR for MCU reset.\n");
   printf("  -sim          : flashing simulation.\n");
   printf("  -w=<time s>   : HID device waiting time (10s default).\n");
-  printf("\n  Examples :\n  tkg-flash myfirmare.bin -p=COM4 -w=30\n");
-  printf("  tkg-flash myfirmare.bin -d=16 -s\n");
+  printf("\n  Examples :\n  tkg-flash myfirmware.bin -w=30\n");
+  printf("  tkg-flash myfirmware.bin -d=16 -sim\n");
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -235,57 +225,6 @@ static int UsbWrite(uint8_t *data, size_t sz) {
   return -1;
 }
 
-////////////////////////////////////////////////////////////////////////////////
-// Start serial port
-////////////////////////////////////////////////////////////////////////////////
-bool SerialToggleDTR(char *serialPort) {
-  const  char portMode[]={PORT_MODE};
-
-  uint8_t nbTry = SERIAL_PORT_RETRY;
-
-  int port = RS232_GetPortnr(serialPort);
-  if ( port < 0 ) return false;
-
-
-  do {
-    printf("> Toggling DTR on the [%s] serial port...(%d attempt(s) left)\n",serialPort,nbTry);
-    if ( RS232_OpenComport(port, BAUD_RATE, portMode, 0) == 0 ) {
-      Sleep_s(1);
-      RS232_disableRTS(port);
-      Sleep_m(10);
-
-      RS232_disableDTR(port);
-      Sleep_m(1);
-
-      RS232_enableDTR(port);
-      Sleep_m(1);
-
-      RS232_disableDTR(port);
-
-      // Try magic number
-      RS232_enableRTS(port);
-      Sleep_m(1);
-      RS232_enableDTR(port);
-      Sleep_m(1);
-      RS232_disableDTR(port);
-      Sleep_m(1);
-      RS232_SendBuf(port, (unsigned char*)"1EAF", 4);
-      Sleep_m(10);
-      RS232_flushTX(port);
-      RS232_SendBuf(port, (unsigned char*)"1EAF", 4);
-      Sleep_m(10);
-      RS232_flushTX(port);
-      Sleep_m(100);
-
-      RS232_CloseComport(port);
-
-      return true;
-    }
-    Sleep_s(1);
-  } while ( --nbTry );
-
-  return false;
-}
 
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -430,7 +369,6 @@ static bool ShowBootloaderInfo(int version) {
 int main(int argc, char *argv[]) {
 
   int      error = 0;
-  char     *serialPortId = (char *) NULL;
   uint8_t  dumpSector = 0;
   bool     simulFlash = false;
   bool     ideEmb = false;
@@ -478,11 +416,6 @@ int main(int argc, char *argv[]) {
   else {
     // Scan command line
     for ( int i = 2 ; i < argc ; i++ ) {
-      // Com port
-      if ( ( strncmp("-p=",argv[i],3) == 0 ) && ( strlen(argv[i]) >3 ) ) {
-        serialPortId = argv[i] + 3;
-      }
-      else
       // USB waiting time
       if ( ( strncmp("-w=",argv[i],3) == 0 ) && ( strlen(argv[i]) >3 ) ) {
         USBTimeout = atol( argv[i] + 3);
@@ -521,24 +454,12 @@ int main(int argc, char *argv[]) {
       goto exit;
   }
 
-  // Check first HID presence to avoid tries loop if already here
-  int btlVersion = HIDDeviceLookUp(true);
+  // Check HID presence
+  int btlVersion = HIDDeviceLookUp(false);
   if ( btlVersion < 0 ) {
-
-    // Reset the board by toggling DTR
-    if ( serialPortId ) {
-      if( !SerialToggleDTR(serialPortId) != 0 ) {
-        printf("  ** Warning - Unable to open serial port [%s]\n",serialPortId);
-      }
-    }
-
-    // Check HID again
-    btlVersion = HIDDeviceLookUp(false);
-    if ( btlVersion < 0 ) {
-      printf("  ** Error - [%04X:%04X] HID device was not found.\n",VID,PID);
-      error = 1;
-      goto exit;
-     }
+    printf("  ** Error - [%04X:%04X] HID device was not found.\n",VID,PID);
+    error = 1;
+    goto exit;
   }
 
   if ( btlVersion < MIN_FIRMWARE_VER ) {
