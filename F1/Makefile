@@ -29,8 +29,7 @@ OBJS = $(addprefix $(BUILD_DIR)/,$(notdir $(C_SRCS:.c=.o)))
 CFLAGS += -mcpu=cortex-m3 -mthumb -Wall -Os
 CFLAGS += -std=gnu99
 CFLAGS += -fno-common -static
-CFLAGS += -specs=nano.specs -specs=nosys.specs
-CFLAGS += -Wextra -Wshadow -Wno-unused-variable -Wimplicit-function-declaration
+CFLAGS += -Wextra -Wundef -Wshadow -Wno-unused-variable -Wimplicit-function-declaration
 CFLAGS += -Wredundant-decls -Wstrict-prototypes -Wmissing-prototypes
 CFLAGS += $(INCLUDE_DIRS)
 CFLAGS += -D$(DEVICE)
@@ -68,7 +67,10 @@ program: $(BUILD_DIR)/$(TARGET).hex
 	$(FLASH) write $(BUILD_DIR)/$(TARGET).bin 0x8000000
 .PHONY: all build output info size clean flash
 
-all: $(SRCS) clean gccversion output info size
+# Default target: build the default (generic PC13) image. Full matrix:
+# run make_all.sh or one of the <target> rules below.
+.DEFAULT_GOAL := all
+all: generic-pc13
 
 maple-mini: $(SRCS) clean gccversion build_maple-mini copy_maple_mini info size
 generic-pc13: $(SRCS) clean gccversion build_generic-pc13 copy_generic-pc13 info size
@@ -226,7 +228,7 @@ size: $(BUILD_DIR)/$(TARGET).elf
 
 $(BUILD_DIR):
 	$(ECHO) "MKDIR   $@"
-	$(Q)$(MKDIR) $@
+	$(Q)$(MKDIR) -p $@
 
 clean:
 	$(ECHO) "CLEAN"

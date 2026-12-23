@@ -68,10 +68,51 @@ uint32_t *VectorTable[] __attribute__((section(".isr_vector"))) = {
 };
 
 ///////////////////////////////////////////////////////////////////////////////
-// Delay function. For uSec and mSec, use SLEEP_U and SLEEP_M macros
+// SysTick based busy-wait delay, calibrated with SystemCoreClock (HCLK).
+// SysTick runs on the core clock without interrupt and uses COUNTFLAG to
+// measure down-counts; long delays are split into 24-bit reload chunks.
+// For uSec and mSec, use SLEEP_U and SLEEP_M macros.
 ///////////////////////////////////////////////////////////////////////////////
-void delay(uint32_t t) {
-	for (uint32_t i = 0; i !=t; i++) 	__NOP();
+static void delay_cycles(uint32_t cycles) {
+	// SysTick must be ENABLED to count: CLKSOURCE (core clock) + ENABLE.
+	// Keep it running for the whole wait (a write to CTRL clears COUNTFLAG,
+	// so only configure it once and wait for COUNTFLAG after each chunk).
+	SysTick->CTRL = 0;
+	SysTick->VAL = 0;
+	SysTick->CTRL = SysTick_CTRL_CLKSOURCE | SysTick_CTRL_ENABLE;
+
+	while (cycles) {
+		uint32_t chunk = (cycles > 0x00FFFFFFU) ? 0x00FFFFFFU : cycles;
+		cycles -= chunk;
+		SysTick->LOAD = chunk;
+		SysTick->VAL = 0;
+		while (!(SysTick->CTRL & SysTick_CTRL_COUNTFLAG)) {
+			;
+		}
+	}
+	SysTick->CTRL = 0;
+}
+
+void delay_ms(uint32_t ms) {
+	// 1 ms = SystemCoreClock/1000 cycles; split into 24-bit SysTick chunks.
+	uint32_t cyclesPerMs = SystemCoreClock / 1000U;
+	if (cyclesPerMs == 0) cyclesPerMs = 72000U;
+	while (ms--) {
+		delay_cycles(cyclesPerMs);
+	}
+}
+
+void delay_us(uint32_t us) {
+	// 1 us = SystemCoreClock/1e6 cycles; 72 MHz -> 72. On HSI 8 MHz -> 8.
+	// Ensure at least 1 cycle per microsecond at very low clocks.
+	uint32_t ticksPerUs = SystemCoreClock / 1000000U;
+	uint32_t cycles = (ticksPerUs ? ticksPerUs : 1U) * us;
+	if (cycles < us) {
+		// very long us value (product wrapped): count in ms instead
+		delay_ms(us / 1000U);
+		return;
+	}
+	delay_cycles(cycles);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -202,6 +243,9 @@ void Reset_Handler(void)
 
 			while (BootloaderState != BTL_END ) SLEEP_M(20);
 
+			// Let the last USB transfer (checksum reply) complete before
+			// shutting the peripheral down, then reboot into user firmware.
+			SLEEP_M(500);
 			USB_Shutdown();
 			SLEEP_M(10);
 			NVIC_SystemReset();

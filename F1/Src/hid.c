@@ -293,6 +293,10 @@ static void HIDUSB_HandleData(uint8_t *data)
 			memcpy(commandData,(void*)&(MCU_REPORT_FLASH_MEMORY), sizeof(uint16_t));
 			// Flash page offset 1 byte [2]
 			commandData[sizeof(uint16_t)] = CurrentPage;
+			// Bootloader version (bcdDevice) in bytes [3-4], little endian:
+			// 0x0350 for 3.5. Older clients ignore these bytes.
+			commandData[3] = VERSION_MINOR;
+			commandData[4] = VERSION_MAJOR;
 			commandData[7] = CMD_INFO ;
 			USB_SendData(ENDP1, (uint16_t *)commandData,MAX_PACKET_SIZE);
 		}
@@ -377,9 +381,9 @@ static void HIDUSB_HandleData(uint8_t *data)
 			commandData[0] = cksum;
 			commandData[7] = CMD_END ;
 			USB_SendData(ENDP1, (uint16_t *)commandData,MAX_PACKET_SIZE);
-			// End of flashing will reset, so we must wait a while
-			// and let time to the last tranfer
-			SLEEP_S(2);
+			// End of flashing: don't block the ISR with a 2 s delay.
+			// The main loop (which polls USB_EPHandler) handles the reboot
+			// delay itself, then calls USB_Shutdown() and NVIC_SystemReset().
 			BootloaderState = BTL_END;
 		}
 

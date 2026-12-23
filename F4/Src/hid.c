@@ -12,9 +12,6 @@
 #define PID_L 0xBA
 #define PID_H 0xBE /* 0xBEBA */
 
-#define VERSION_MAJOR 0x03
-#define VERSION_MINOR 0x20
-
 volatile BootloaderState_t BootloaderState = BTL_WAITING;
 
 static const uint8_t CMD_SIGN[8] = {'B', 'T', 'L', 'D', 'C', 'M', 'D', 2};
@@ -39,7 +36,7 @@ static const uint8_t USB_DeviceDescriptor[] = {
     64,                     /* bMaxPacketSize0 = 64 */
     VID_L, VID_H,           /* idVendor */
     PID_L, PID_H,           /* idProduct */
-    VERSION_MINOR, VERSION_MAJOR, /* bcdDevice 3.20 */
+    VERSION_MINOR, VERSION_MAJOR, /* bcdDevice (common.h version) */
     0x01,                   /* iManufacturer */
     0x02,                   /* iProduct */
     0x00,                   /* iSerialNumber */
@@ -240,7 +237,12 @@ void HIDUSB_HandleData(const uint8_t *data, uint32_t length)
         if (flashKb == 0 || flashKb > 4096) flashKb = 512; /* Default safe fallback */
         infoData[0] = (uint8_t)(flashKb & 0xFF);
         infoData[1] = (uint8_t)(flashKb >> 8);
-        infoData[2] = 16; /* PageOffset = 16 (16 * 1KB = 16KB = Sector 1: 0x08004000) */
+        /* PageOffset is expressed in 1 KB units, as expected by CLI/Web:
+         * 16 * 1KB = 16KB = Sector 0 size -> USER_ADDR 0x08004000 */
+        infoData[2] = (uint8_t)(USER_ADDR / 1024U);
+        /* Bootloader version (bcdDevice) in bytes [3-4], little endian */
+        infoData[3] = (uint8_t)VERSION_MINOR;
+        infoData[4] = (uint8_t)VERSION_MAJOR;
         infoData[7] = CMD_INFO;
         USB_SendData(1, infoData, 8);
         return;

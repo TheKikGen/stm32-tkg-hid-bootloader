@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>The KikGen Labs - HID Bootloader - Web firmware updater — Release 1.0</title>
+<title>The KikGen Labs - HID Bootloader - Web firmware updater — Release 1.1</title>
 <style>
 :root{
   --bg:#0b1020; --panel:#121936; --panel2:#0f1530; --text:#e8eefc; --muted:#9fb0d3;
@@ -77,7 +77,7 @@ footer{margin-top:10px; text-align:center; color:var(--muted); font-size:11px}
         <div class="subtitle">A client for the STM32F1 / STM32F4 TKG-HID-BOOTLOADER</div>
       </div>
     </div>
-    <div class="kbd version">Release 1.0</div>
+    <div class="kbd version">Release 1.1</div>
   </div>
 
   <div class="card">
@@ -90,7 +90,7 @@ footer{margin-top:10px; text-align:center; color:var(--muted); font-size:11px}
     </div>
 
     <div class="grid" style="margin-top:12px">
-      <div><div class="fieldLabel">Bootloader version required</div><div class="kbd" id="ver">—</div></div>
+      <div><div class="fieldLabel">Device bootloader version</div><div class="kbd" id="ver">—</div></div>
       <div><div class="fieldLabel">Device flash memory KB</div><div class="kbd" id="mem">—</div></div>
       <div><div class="fieldLabel">Device page size</div><div class="kbd" id="page">—</div></div>
       <div><div class="fieldLabel">Nb of page offset</div><div class="kbd" id="ofs">—</div></div>
@@ -140,7 +140,7 @@ footer{margin-top:10px; text-align:center; color:var(--muted); font-size:11px}
     <pre id="log"></pre>
   </div>
 
-  <footer>The KikGen Labs · HID Bootloader Web Updater · Release 1.0</footer>
+  <footer>The KikGen Labs · HID Bootloader Web Updater · Release 1.1</footer>
 </div>
 
 <script>
@@ -150,6 +150,11 @@ const FW = {
   VID: 0x1209,
   PID: 0xBEBA,
   PAYLOAD: 64,
+  // Protocol 3.10: CMD_INFO returns the base offset in byte 2 (1 KB units),
+  // CMD_START is ACKed and CMD_END returns the checksum.
+  // Protocol 3.20: STM32F4 line added; on-wire protocol unchanged from 3.10.
+  PROTOCOL_MIN_VER: 0x0310,
+  PROTOCOL_F4_VER: 0x0320,
   CMD_START: 0,
   CMD_END: 1,
   CMD_ACK: 2,
@@ -165,12 +170,13 @@ let cancel = false;
 let rxQueue = [];
 let rxWaiters = [];
 let info = {
-  version: 0x0320,
+  version: null,
   versionHint: null,
   protocolMode: null,
   memKB: null,
   pageSize: null,
   pageOffset: null,
+  baseOffsetKb: null,
   flashBase: null
 };
 
@@ -202,12 +208,45 @@ function resetNotices(){
   showNotice("rebootMsg", "", "warn");
   showNotice("validationMsg", "", "");
 }
+function readDeviceVersion(infoBytes){
+  // Preferred source: CMD_INFO reply bytes [3] (minor) and [4] (major),
+  // reported by bootloader >= 3.5 (0x00/0x00 on older bootloaders).
+  if(infoBytes && infoBytes.length >= 5){
+    const lo = infoBytes[3], hi = infoBytes[4];
+    if(lo !== 0 || hi !== 0) return ((hi << 8) | lo) & 0xFFFF;
+  }
+  if(!hid) return null;
+  // HIDDevice.version (bcdDevice) is a number in current Chromium; older
+  // builds may expose a string or omit it.
+  const v = hid.version;
+  if(typeof v === "number" && isFinite(v)) return v & 0xFFFF;
+  if(typeof v === "string"){
+    const n = parseInt(v, 16);
+    if(!isNaN(n)) return n & 0xFFFF;
+  }
+  // Fallback: productName embedded version like "TKGL BTL 3.5" or "3.5.0"
+  const m = /(?:^|[^0-9])(\d+)(?:\.(\d+))?/.exec(hid.productName || "");
+  if(m){
+    const major = parseInt(m[1], 10);
+    const minor = parseInt(m[2] || "0", 10);
+    if(!isNaN(major) && !isNaN(minor)){
+      return ((major << 8) | (minor << 4)) & 0xFFFF;
+    }
+  }
+  return null;
+}
+
 function setBootInfoUI(){
-  $("ver").textContent = "0x" + info.version.toString(16).toUpperCase().padStart(4, "0");
-    
+  $("ver").textContent = info.version !== null && info.version !== undefined
+    ? "0x" + info.version.toString(16).toUpperCase().padStart(4, "0")
+      + (info.versionHint ? " (" + info.versionHint + ")" : "")
+    : "—";
+
   $("mem").textContent = info.memKB ?? "—";
   $("page").textContent = info.pageSize ?? "—";
-  $("ofs").textContent = info.pageOffset ?? "—";
+  $("ofs").textContent = info.baseOffsetKb !== null && info.baseOffsetKb !== undefined
+    ? info.baseOffsetKb + " K"
+    : "—";
   $("base").textContent = info.flashBase !== null && info.flashBase !== undefined
     ? "0x" + info.flashBase.toString(16).toUpperCase().padStart(8, "0")
     : "—";
@@ -233,6 +272,7 @@ function parseAndDisplayFirmwareMeta(bytes, fileName){
 
   let valid = true;
   let messages = [];
+  let warnings = [];
 
   if(bytes.length >= 8){
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -249,6 +289,22 @@ function parseAndDisplayFirmwareMeta(bytes, fileName){
       valid = false;
       messages.push("Reset handler outside STM32 flash range.");
     }
+    if(info.flashBase !== null && info.flashBase !== undefined){
+      if(reset < info.flashBase){
+        valid = false;
+        messages.push("Reset handler below bootloader base 0x" + info.flashBase.toString(16).toUpperCase() + ".");
+      }
+      if(info.memKB){
+        const flashEnd = FW.FLASH_BASE + info.memKB * 1024;
+        if((info.flashBase + bytes.length) > flashEnd){
+          // Do not block: many STM32F103C8 report 64 KB while 128 KB are
+          // actually usable. Warn only.
+          warnings.push("Firmware (" + (bytes.length / 1024).toFixed(1) +
+                        " KB) exceeds the reported flash size (" + info.memKB +
+                        " KB) — flashing may fail on a real " + info.memKB + " KB device.");
+        }
+      }
+    }
   } else {
     $("msp").textContent = "—";
     $("resetHandler").textContent = "—";
@@ -256,8 +312,9 @@ function parseAndDisplayFirmwareMeta(bytes, fileName){
     messages.push("Firmware file too short.");
   }
 
+  const all = messages.concat(warnings);
   $("validationMsg").dataset.valid = valid ? "1" : "0";
-  showNotice("validationMsg", messages.join(" "), valid ? "" : "bad");
+  showNotice("validationMsg", all.join(" "), all.length ? (valid ? "warn" : "bad") : "");
   updateFlashButtonState();
 }
 
@@ -283,26 +340,27 @@ async function readRx(timeoutMs=10000){
   const t0 = performance.now();
   while(true){
     if(rxQueue.length) return rxQueue.shift();
+    const remaining = timeoutMs - (performance.now() - t0);
+    if(remaining <= 0) throw new Error("Timeout RX");
     await new Promise(resolve => {
-      rxWaiters.push(resolve);
-      setTimeout(resolve, 50);
+      const done = () => resolve();
+      rxWaiters.push(done);
+      setTimeout(done, Math.min(50, remaining));
     });
-    if(performance.now() - t0 > timeoutMs) throw new Error("Timeout RX");
   }
 }
 async function waitForCmd(type, timeoutMs=10000){
   const t0 = performance.now();
   while(true){
-    const u8 = await readRx(Math.max(50, timeoutMs - (performance.now() - t0)));
+    const left = timeoutMs - (performance.now() - t0);
+    if(left <= 0) throw new Error("Timeout waiting cmd " + type);
+    const u8 = await readRx(Math.max(50, left));
     const c7 = u8.length >= 8 ? u8[7] : null;
     const c8 = u8.length >= 9 ? u8[8] : null;
     if(c7 === type || c8 === type){
       // Keep expert log concise: ACK frames are implied by "Block n/N OK".
       if(type !== FW.CMD_ACK) log("RX cmd=" + type);
       return u8;
-    }
-    if(performance.now() - t0 > timeoutMs){
-      throw new Error("Timeout waiting cmd " + type);
     }
   }
 }
@@ -313,25 +371,48 @@ function makeCmd(cmd, data=0){
   p[8] = data & 0xFF;
   return p;
 }
+// Successful report layout, detected on first use.
+// - "raw64":  sendReport(0, 64-byte payload) -> reportId 0 + 64 bytes
+// - "id65":   sendReport(0, [0, ...64-byte payload]) -> reportId 0 + 64 bytes + padding
+let txLayout = null;
+
+function sleepMs(ms){ return new Promise(r => setTimeout(r, ms)); }
+
 async function sendPayload64(payload){
-  const attempts = [];
-  attempts.push({reportId:0, data:payload});
+  if(!hid || !hid.opened) throw new Error("HID device not connected.");
   const payload65 = new Uint8Array(65);
   payload65[0] = 0;
   payload65.set(payload, 1);
-  attempts.push({reportId:0, data:payload65});
+  const attempts = (txLayout === "id65")
+    ? [{reportId:0, data:payload65}]
+    : (txLayout === "raw64")
+      ? [{reportId:0, data:payload}]
+      : [{reportId:0, data:payload}, {reportId:0, data:payload65}];
 
   let lastErr = null;
-  for(const a of attempts){
-    try{
-      await hid.sendReport(a.reportId, a.data);
-      return;
-    }catch(err){
-      lastErr = err;
+  for(let tries=0; tries<4; tries++){
+    for(const a of attempts){
+      try{
+        await hid.sendReport(a.reportId, a.data);
+        const layout = (a.data === payload65) ? "id65" : "raw64";
+        if(layout !== txLayout) log("TX layout: " + layout);
+        txLayout = layout;
+        return;
+      }catch(err){
+        lastErr = err;
+        // Transient failure (device busy, previous report not yet consumed,
+        // UHID re-enumeration): wait, resynchronize the RX queue and retry.
+        await sleepMs(50 * (tries + 1));
+        clearRx();
+      }
     }
   }
-  throw new Error(lastErr?.message || "Failed to write report.");
+  const name = (lastErr && lastErr.name) ? lastErr.name + ": " : "";
+  const msg = (lastErr && lastErr.message) || "unknown error";
+  throw new Error("Failed to write report (" + name + msg + ")");
 }
+
+
 async function sendCmd(cmd, data=0){
   log("CMD " + cmd);
   await sendPayload64(makeCmd(cmd, data));
@@ -341,37 +422,57 @@ async function readInfo(){
   clearRx();
   const t0 = performance.now();
   let reopened = false;
+  let lastErr = null;
 
   while(true){
-    await sendCmd(FW.CMD_INFO, 0);
     try{
+      await sendCmd(FW.CMD_INFO, 0);
       const raw = await waitForCmd(FW.CMD_INFO, 1000);
       const u8 = (raw.length >= 9 && raw[8] === FW.CMD_INFO) ? raw.slice(1) : raw;
       const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
 
-      let layout = "modern";
-      info.version = 0x0320;
-      info.protocolMode = layout;
-      info.versionHint = info.version === null ? (layout === "modern" ? ">=0x0310 inferred" : "<0x0310 inferred") : null;
+      // Device bootloader version: CMD_INFO bytes [3-4] (bootloader >= 3.5),
+      // else WebHID HIDDevice.version (bcdDevice), else productName.
+      // Never invent a value.
+      const devVer = readDeviceVersion(u8);
+      if(devVer !== null && devVer < FW.PROTOCOL_MIN_VER){
+        const err = new Error("Bootloader version 0x" + devVer.toString(16).toUpperCase() +
+                              " is too old (need >= 0x" + FW.PROTOCOL_MIN_VER.toString(16).toUpperCase() + ")");
+        err.fatal = true;
+        throw err;
+      }
+      info.version = devVer;
+      info.versionHint = (devVer === null) ? null
+                      : (devVer < 0x0350) ? "older, compatible" : "current";
+      // Current protocol is 3.20; 3.10 is compatible (same wire format).
+      info.protocolMode = (devVer !== null && devVer >= FW.PROTOCOL_F4_VER) ? "3.20" : "3.10";
       info.memKB = dv.getUint16(0, true);
       info.pageSize = (info.memKB > 128 ? 2048 : 1024);
-      info.pageOffset = u8[2];
-      info.flashBase = (FW.FLASH_BASE + info.pageOffset * info.pageSize) >>> 0;
+      // Byte 2 is the application base offset expressed in 1 KB units
+      // (4 for F1 -> 0x08001000, 16 for F4 -> 0x08004000).
+      info.baseOffsetKb = u8[2];
+      info.flashBase = (FW.FLASH_BASE + info.baseOffsetKb * 1024) >>> 0;
 
       setBootInfoUI();
       log("INFO OK");
       return;
     }catch(e){
-      if(!reopened && hid){
+      if(e && e.fatal) throw e;
+      lastErr = e;
+      log("INFO retry: " + ((e && e.message) || e));
+      // "report" errors (device busy) usually resolve on the next INFO.
+      // Only reopen the device once if the error persists.
+      if(!reopened && hid && !/report/i.test((e && e.message) || "")){
         reopened = true;
         log("Re-sync");
         try{ if(hid.opened) await hid.close(); }catch(err){}
         await hid.open();
         clearRx();
       }
+      await sleepMs(150);
     }
     if(performance.now() - t0 > 12000){
-      throw new Error("INFO timeout");
+      throw new Error("INFO timeout" + (lastErr && lastErr.message ? " (" + lastErr.message + ")" : ""));
     }
   }
 }
@@ -393,10 +494,21 @@ async function openHidDevice(device, skipReadInfo=false){
       const a = new Uint8Array(ev.data.buffer.slice(ev.data.byteOffset, ev.data.byteOffset + ev.data.byteLength));
       pushRx(a, ev.reportId ?? 0);
     });
+    hid.addEventListener("disconnect", () => {
+      if(hid === device){
+        hid = null;
+        txLayout = null;
+        setScanStatus("Disconnected");
+        setAuthorizeVisible(true);
+        setBootloaderState("missing");
+        updateFlashButtonState();
+      }
+    });
     hid.__tkglListenerAttached = true;
   }
 
-  info.version = (typeof hid.version === "number") ? hid.version : null;
+  // The bootloader version is obtained through the protocol (readInfo),
+  // not from the HID descriptor, so keep the field as-is until INFO arrives.
   setScanStatus("Connected");
   setAuthorizeVisible(false);
   setBootloaderState("ready");
@@ -410,6 +522,7 @@ async function disconnect(){
     try{ if(hid.opened) await hid.close(); }catch(e){}
   }
   hid = null;
+  txLayout = null;
   setScanStatus("Disconnected");
   setAuthorizeVisible(true);
   setBootloaderState("missing");
@@ -489,6 +602,7 @@ async function flashFirmware(){
   }
 
   cancel = false;
+  txLayout = null;
   resetNotices();
   $("cklocal").textContent = "—";
   $("ckremote").textContent = "—";
@@ -505,7 +619,9 @@ async function flashFirmware(){
   log("START ACK");
  
   let cks = 0;
-  const totalBlocks = Math.ceil(fileBytes.length / 1024);
+  // Always send whole 1024-byte blocks (zero padded), as required by both
+  // protocol 3.10 (F1) and 3.20 (F4).
+  const totalBlocks = Math.max(1, Math.ceil(fileBytes.length / 1024));
 
   for(let blk=0; blk<totalBlocks; blk++){
     if(cancel) throw new Error("Cancelled");
@@ -517,11 +633,22 @@ async function flashFirmware(){
       if(cancel) throw new Error("Cancelled");
       const payload = block.slice(i, i+64);
       for(const b of payload) cks ^= b;
+      // The bootloader reassembles pages from a fixed 64-byte stream, so the
+      // payload must be delivered exactly once; sendPayload64 retries only a
+      // failed sendReport call (device busy / EP0 not yet consumed).
       await sendPayload64(payload);
-      await new Promise(r => setTimeout(r, 1));
+      // Give the device time to consume the report before the next one:
+      // the bootloader only polls EP0 in its main loop and Chrome's WebHID
+      // throws "Failed to write the report" on back-to-back reports.
+      await sleepMs(5);
     }
 
-    await waitForCmd(FW.CMD_ACK, 1000);
+    // The bootloader writes a full page to Flash before acknowledging; allow
+    // enough time for sector erase/programming.
+    // A transient "Failed to write report" can leave the device hungry for
+    // the last report(s): in that case the ACK never comes, so abort on the
+    // first timeout instead of waiting for a page that never completes.
+    await waitForCmd(FW.CMD_ACK, 5000);
 
     log(`Block ${blk+1}/${totalBlocks} OK`);
     setProgress(Math.floor(((blk+1)/totalBlocks) * 100));

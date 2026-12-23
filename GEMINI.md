@@ -171,7 +171,7 @@ Connecter la carte en USB au PC :
    ```bash
    ./cli/binaries_dist/tkg-flash -info
    ```
-   Doit afficher les informations rapportées par le MCU (version 0320, taille mémoire, offset et adresse de base).
+   Doit afficher les informations rapportées par le MCU (version 0350, taille mémoire, offset et adresse de base).
 
 ### Étape 3 : Flashage d'une application de test
 * **Test en simulation (sans écriture Flash)** :

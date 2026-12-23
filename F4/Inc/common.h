@@ -4,6 +4,10 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+/* Firmware version : 3.5 (bcdDevice = 0x0350) */
+#define VERSION_MAJOR 0x03
+#define VERSION_MINOR 0x50
+
 #define FLASH_BASE_ADDR            ((uint32_t)0x08000000)
 #define SRAM_BASE_ADDR             ((uint32_t)0x20000000)
 

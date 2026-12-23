@@ -18,7 +18,22 @@ It was not possible (reasonable) to keep the size under the 2K ( 1 HD flash page
 
 The TKG-FLASH has many new features, like info, dump, simulation mode, progression bar,compatibilty with the STM32DUINO platform, and can be easily integrated in the Arduino IDE
 
-Since version 3.10, a xor checksum control is done at the end of the flashing process. 
+Since version 3.10, a xor checksum control is done at the end of the flashing process. Current bootloader and TKG-Flash version is 3.5 (bcdDevice `0x0350`).
+
+## Protocol compatibility
+
+The HID flashing protocol is versioned separately from the bootloader/tool release:
+
+| Bootloader version | Protocol | Notes |
+| :--- | :--- | :--- |
+| `0x0240` – `0x030x` (2.4+) | legacy | `CMD_INFO` returns a full 32-bit base address; no START ACK / END checksum |
+| `0x0310` (3.1) | **3.10** | `CMD_INFO` returns the base offset in byte 2 (1 KB units), START is ACKed, checksum in END reply |
+| `0x0320` (3.2) | **3.20** | STM32F4 line added; on-wire protocol unchanged from 3.10 |
+| `0x0350` (3.5) | **3.20** | current bootloader and tools |
+
+**Protocol 3.10 and 3.20 are wire-compatible**: TKG-Flash / the Web updater 3.5 can flash any bootloader with protocol >= 3.10 (bootloader 3.1, 3.2 or 3.5 on F1/F4), and a 3.2 tool can flash a 3.1 bootloader. Older bootloaders (>= 2.4) are still accepted by TKG-Flash in legacy mode (base address read as 32-bit, no checksum verification). The Web updater requires protocol >= 3.10.
+
+Note: the version reported by the bootloader (bcdDevice in the HID device descriptor) is the bootloader version, not the protocol number — e.g. bootloader 3.1 reports `0x0310` and bootloader 3.2 reports `0x0320`, both speaking protocol 3.20/3.10 interchangeably. The tools only require the protocol level (>= `0x0310` for the modern INFO layout), so they always work with a more recent bootloader (e.g. 3.5 `0x0350`) and with 3.1/3.2 devices.
 
 # Entering the bootloader
 
@@ -31,14 +46,14 @@ Since version 3.10, a xor checksum control is done at the end of the flashing pr
 <img alt="TKG Bootloader logic" style="border-width:0" src="https://github.com/TheKikGen/stm32-tkg-hid-bootloader/blob/master/doc/TKG-HID-BOOTLOADER%20LOGIC.png?raw=true" /></a>
 
 
-# TKG-FLASH 3.1
+# TKG-FLASH 3.5
 ``````
 +-----------------------------------------------------------------------+
-|             TKG-Flash v3.1 STM32F103 HID Bootloader Flash Tool        |
+|             TKG-Flash v3.5 STM32 HID Bootloader Flash Tool            |
 |                     High density device support.                      |
 |       (c) 2020 - The KikGen Labs     https://github.com/TheKikGen     |
 +-----------------------------------------------------------------------+
-Build : 3.210120.1702
+Build : 3.5...
 
   Usage: tkg-flash <firmware file name> [<options>]
          tkg-flash -info
@@ -83,19 +98,18 @@ To get informations from a device in bootloader mode :
 # tkf-flash -info
 
 +-----------------------------------------------------------------------+
-|             TKG-Flash v3.1 STM32F103 HID Bootloader Flash Tool        |
+|             TKG-Flash v3.5 STM32 HID Bootloader Flash Tool            |
 |                     High density device support.                      |
 |       (c) 2020 - The KikGen Labs     https://github.com/TheKikGen     |
 +-----------------------------------------------------------------------+
-Build : 3.210120.1702
 
 > Searching for [1209:BEBA] HID device...|
 > [1209:BEBA] HID device found !
   INFO - Informations reported by the bootloader :
-      Firmware version       : 0310
+      Firmware version       : 0350
       MCU Flash memory size  : 128 K (medium density device)
       Page size              : 1024 bytes
-      Page offset            : 4 pages
+      Base offset            : 4 K (4 pages)
       Flash base address     : 0x08001000
   Bootloader mode still active.
 > TKG-Flash end.
@@ -147,7 +161,7 @@ First, to add a new upload method in the STM32F1 boards, you need to modify the 
 
 Search the section "## Generic STM32F103C ##" in the board.txt file, then the sub section "#-- UPLOAD METHODS --", and add the following lines at the last part of the upload section, to create a new "TKG-HID" upload method that will be shown in the IDE menu :
 ``````
-genericSTM32F103C.menu.upload_method.TKG-HIDUploadMethod=TKG HID bootloader 3.1
+genericSTM32F103C.menu.upload_method.TKG-HIDUploadMethod=TKG HID bootloader 3.5
 genericSTM32F103C.menu.upload_method.TKG-HIDUploadMethod.upload.tool=tkg_hid_upload
 genericSTM32F103C.menu.upload_method.TKG-HIDUploadMethod.build.upload_flags=-DSERIAL_USB -DGENERIC_BOOTLOADER
 genericSTM32F103C.menu.upload_method.TKG-HIDUploadMethod.build.vect=VECT_TAB_ADDR=0x8001000
@@ -158,7 +172,7 @@ Save and close boards.txt file.
 Create now a new linker script file for your board, as mentioned in the above upload method, named "tkg_hid_bootloader.ld" in the directory STM32F1/variants/generic_stm32f103c/ld/ , and copy paste the following content :
 ``````
 /*
- * TKG-HID FLASH BUILD LINKER SCRIPT - V3.1
+ * TKG-HID FLASH BUILD LINKER SCRIPT - V3.5
  * STM32F103C8 / STM32F103CB
  */
 MEMORY
@@ -187,7 +201,7 @@ You must then add a new upload method in Arduino/hardware/Arduino_STM32/STM32F1/
 #" section :
 
 ``````
-# TKG-HID upload 3.1
+# TKG-HID upload 3.5
 tools.tkg_hid_upload.cmd=tkg-flash
 tools.tkg_hid_upload.cmd.windows=tkg-flash.exe
 tools.tkg_hid_upload.cmd.macosx=tkg-flash

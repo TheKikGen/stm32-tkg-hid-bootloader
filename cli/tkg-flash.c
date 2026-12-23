@@ -69,6 +69,9 @@ __ __| |           |  /_) |     ___|             |           |
 // HID read timeout in milliseconds
 #define HID_READ_TIMEOUT 1000000
 
+// Maximum number of retry slots when waiting for a bootloader reply (100 ms each)
+#define BTL_WAIT_RETRIES 100
+
 /* Maximum packet size. Must be a multiple of 1024 (128 USB packets)  */
 #define HID_TX_SIZE    65
 #define HID_RX_SIZE     9
@@ -79,8 +82,19 @@ static const uint8_t CMD_SIGN[] = {'B','T','L','D','C','M','D'};
 #define VID              0x1209
 #define PID              0xBEBA
 
-// Minimal compatible bootloader firmware
+// Minimal compatible bootloader firmware (protocol compatible; the bootloader
+// itself may be older than the version reported by this tool)
 #define MIN_FIRMWARE_VER 0x0240
+
+// Protocol 3.10 (bootloader 0x0310): CMD_INFO returns the base offset in byte 2,
+// CMD_START is ACKed and the checksum is returned in the CMD_END reply.
+#define PROTOCOL_INFO_OFFSET_VER   0x0310
+// Protocol 3.20 (bootloader 0x0320): STM32F4 line added; on-wire protocol is
+// unchanged from 3.10, so 3.10 and 3.20 bootloaders are both compatible.
+#define PROTOCOL_F4_VER            0x0320
+
+// USB HID report size sent on the wire (Report ID byte + 64 data bytes)
+#define CLIENT_TX_REPORT_SIZE 65
 
 // BTL Commands
 typedef enum {
@@ -271,15 +285,14 @@ static bool SendBTLCmd(BTLCommand_t cmd, uint8_t cmdData) {
 static bool WaitForACK(void) {
 
   uint8_t cmdBuff[HID_RX_SIZE];
-	int r = -1;
-  while ( ( r = hid_read(HidDeviceHandle,cmdBuff, HID_RX_SIZE) ) != HID_RX_SIZE
-            && cmdBuff[7] != CMD_ACK )
-  {
-							if ( r < 0 ) return false;
-	            Sleep_m(100);
+  for ( uint8_t retry = 0; retry < BTL_WAIT_RETRIES; retry++ ) {
+    int r = hid_read(HidDeviceHandle, cmdBuff, HID_RX_SIZE);
+    if ( r < 0 ) return false;
+    if ( r == HID_RX_SIZE && cmdBuff[7] == CMD_ACK ) return true;
+    Sleep_m(100);
   }
 
-  return true;
+  return false;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -288,20 +301,18 @@ static bool WaitForACK(void) {
 static bool WaitForInfoBlock(uint8_t *infoBlock) {
 
   if ( ! SendBTLCmd(CMD_INFO,0)) return false ;
-	int r = -1;
-	while ( ( r = hid_read(HidDeviceHandle,infoBlock, HID_RX_SIZE) ) != HID_RX_SIZE
-            && infoBlock[7] != CMD_INFO )
-	{
-							if ( r < 0 ) return false;
-              Sleep_m(100) ;
-							// This line is used to synchronize cli with the bootloader as
-							// it is the first command sent...in some cases, the bootloader
-							// could miss the first one.
-							if ( ! SendBTLCmd(CMD_INFO,0)) return false ;
-
+  for ( uint16_t retry = 0; retry < BTL_WAIT_RETRIES * 2; retry++ ) {
+    int r = hid_read(HidDeviceHandle, infoBlock, HID_RX_SIZE);
+    if ( r < 0 ) return false;
+    if ( r == HID_RX_SIZE && infoBlock[7] == CMD_INFO ) return true;
+    Sleep_m(100) ;
+    // This line is used to synchronize cli with the bootloader as
+    // it is the first command sent...in some cases, the bootloader
+    // could miss the first one.
+    if ( (retry % 5) == 4 && ! SendBTLCmd(CMD_INFO,0) ) return false;
   }
 
-  return true;
+  return false;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -309,21 +320,23 @@ static bool WaitForInfoBlock(uint8_t *infoBlock) {
 ////////////////////////////////////////////////////////////////////////////////
 static bool WaitForChecksum(uint8_t ck) {
   uint8_t cmdBuff[HID_RX_SIZE];
-	int r = -1;
-  while ( ( r = hid_read(HidDeviceHandle,cmdBuff, HID_RX_SIZE) ) != HID_RX_SIZE
-            && cmdBuff[7] != CMD_END )
-  {
-							if ( r < 0 ) return false;
-	            Sleep_m(100);
+  for ( uint8_t retry = 0; retry < BTL_WAIT_RETRIES; retry++ ) {
+    int r = hid_read(HidDeviceHandle, cmdBuff, HID_RX_SIZE);
+    if ( r < 0 ) return false;
+    if ( r == HID_RX_SIZE && cmdBuff[7] == CMD_END ) {
+      //printf("Checksum F/CLI %d/%d",cmdBuff[0],ck);
+      return ( cmdBuff[0] == ck );
+    }
+    Sleep_m(100);
   }
-	//printf("Checksum F/CLI %d/%d",cmdBuff[0],ck);
-  return ( cmdBuff[0] == ck );
+
+  return false;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 // Get MCU informations
 ////////////////////////////////////////////////////////////////////////////////
-static bool ShowBootloaderInfo(int version) {
+static bool ShowBootloaderInfo(int version, uint16_t *reportedMemSz, uint32_t *reportedBase) {
 
   uint8_t infoBlock[HID_RX_SIZE];
 
@@ -338,27 +351,36 @@ static bool ShowBootloaderInfo(int version) {
       uint16_t memSz     = *( (uint16_t *)infoBlock );
       uint16_t pageSz    = (memSz > 128 ? 2048:1024);
 
-      // Since version 0310, the bootloader send only the page offset
-      // so we can recalculate the base address
+      // Since version 0310, the bootloader sends only the base offset
+      // expressed in 1 KB units (4 for F1 -> 0x08001000, 16 for F4 -> 0x08004000).
+      // Older bootloaders (<= 0x0240) still return the full 32-bit address.
       uint32_t flashAddr = 0;
-      uint8_t  pageOfs = 0 ;
 
-      if ( version >= 0X310 ) {
-        pageOfs   = infoBlock[2];
-        flashAddr = FLASH_BASE_ADDR + pageOfs * pageSz;
+      if ( version >= PROTOCOL_INFO_OFFSET_VER ) {
+        flashAddr = FLASH_BASE_ADDR + ( (uint32_t)infoBlock[2] * 1024U );
       }
       else {
         flashAddr =  *(uint32_t *)(infoBlock + sizeof(uint16_t));
-        pageOfs = ( flashAddr -  FLASH_BASE_ADDR ) / pageSz;
+      }
+      uint32_t baseOffsetKb = (flashAddr - FLASH_BASE_ADDR) / 1024U;
+
+      // Bootloader version: CMD_INFO bytes [3-4] (bootloader >= 3.5), else
+      // the bcdDevice value returned by hid_enumerate().
+      uint16_t devVersion = version;
+      if (infoBlock[3] || infoBlock[4]) {
+        devVersion = (uint16_t)(infoBlock[3] | (infoBlock[4] << 8));
       }
 
       printf("  INFO - Informations reported by the bootloader :\n");
-      printf("      Firmware version       : %04X\n",version);
+      printf("      Device bootloader ver. : %04X\n", devVersion);
       printf("      MCU Flash memory size  : %d K (%s density device)\n",memSz,
                      (memSz <= 128 ? "medium":"high") );
       printf("      Page size              : %d bytes\n", pageSz );
-      printf("      Page offset            : %d pages\n", pageOfs );
+      printf("      Base offset            : %u K (%u pages)\n", baseOffsetKb, baseOffsetKb * 1024U / pageSz );
       printf("      Flash base address     : 0x%08X\n",flashAddr);
+
+      if (reportedMemSz) *reportedMemSz = memSz;
+      if (reportedBase)  *reportedBase  = flashAddr;
   }
   return true;
 }
@@ -397,7 +419,7 @@ int main(int argc, char *argv[]) {
   setbuf(stdout, NULL);
 
   printf("\n+-----------------------------------------------------------------------+\n");
-  printf  ("|             TKG-Flash v%d.%d STM32F103 HID Bootloader Flash Tool        |\n",
+  printf  ("|             TKG-Flash v%d.%d STM32 HID Bootloader Flash Tool            |\n",
   VERSION_MAJOR,VERSION_MINOR);
   printf  ("|                     High density device support.                      |\n");
   printf  ("|       (c) 2020 - The KikGen Labs     https://github.com/TheKikGen     |\n");
@@ -469,7 +491,7 @@ int main(int argc, char *argv[]) {
     goto exit;
   }
 
-  printf("> [%04X:%04X] HID device found !\n",VID,PID);
+  printf("> [%04X:%04X] HID device found ! (device bootloader version %04X)\n",VID,PID,btlVersion);
 
   if ( !(HidDeviceHandle = hid_open(VID, PID, NULL)) ) {
     printf("  ** Error - Unable to open the [%04X:%04X] HID device.\n",VID,PID);
@@ -485,7 +507,7 @@ int main(int argc, char *argv[]) {
 	// bootloader was effectively already in upload mode.
 
   if ( infoMode ) {
-    if ( ! ShowBootloaderInfo(btlVersion) )
+    if ( ! ShowBootloaderInfo(btlVersion, NULL, NULL) )
       error = 1 ;
     else
       printf("  Bootloader is still active if bootloader mode was set.\n");
@@ -523,14 +545,50 @@ int main(int argc, char *argv[]) {
 	printf("      Reset handler          : 0x%08X\n",resetHandlerAddr);
 	rewind(FileHandle);
 
+  // Validate the firmware vector table: the Reset handler must be inside
+  // the STM32 Flash address range and have the Thumb bit set. MSP must point
+  // into SRAM (or CCM on F4). Flash range is not capped at the reported size:
+  // some F103C8 report 64 KB while 128 KB are usable.
+  if ( (resetHandlerAddr < FLASH_BASE_ADDR) || (resetHandlerAddr >= 0x08400000UL) ||
+       ((resetHandlerAddr & 1U) != 1U) ) {
+    printf("  ** Error - Reset handler vector (0x%08X) does not look like a valid application.\n",
+           resetHandlerAddr);
+    error = 1;
+    goto exit;
+  }
+  if ( !(((MSPAddr >= 0x20000000UL) && (MSPAddr <= 0x20040000UL)) ||
+         ((MSPAddr >= 0x10000000UL) && (MSPAddr <= 0x10010000UL))) ) {
+    printf("  ** Error - Initial stack pointer (0x%08X) is outside SRAM.\n", MSPAddr);
+    error = 1;
+    goto exit;
+  }
+
 
   // Set HID read  blocking
   //hid_set_nonblocking(HidDeviceHandle, 0);
 
 	// Get info block for ever but send error...to synchronize cli.
-  if ( !ShowBootloaderInfo(btlVersion) ) {
+  uint16_t reportedMemSz = 0;
+  uint32_t reportedBase = 0;
+  if ( !ShowBootloaderInfo(btlVersion, &reportedMemSz, &reportedBase) ) {
     error = 1 ;
     goto exit;
+  }
+
+  // The application must be linked after the bootloader area
+  if ( resetHandlerAddr < reportedBase ) {
+    printf("  ** Error - Reset handler (0x%08X) is inside the bootloader area.\n", resetHandlerAddr);
+    error = 1;
+    goto exit;
+  }
+
+  // Warning only: some STM32F103C8 report 64 KB while 128 KB are usable.
+  // Never block a flash that exceeds the reported size.
+  if ( reportedMemSz && ( ( reportedBase + file_size ) > ( FLASH_BASE_ADDR + (uint32_t)reportedMemSz * 1024U ) ) ) {
+    printf("  ** Warning - Firmware (%lu bytes) exceeds the reported flash size (%u K).\n",
+           file_size, reportedMemSz);
+    printf("                Flashing will proceed; it may fail on a real %u K device.\n",
+           reportedMemSz);
   }
 
 	// START FLASHING
@@ -569,7 +627,7 @@ int main(int argc, char *argv[]) {
 
   // Since the version 3.10, we need an ACK for start
   // because we want to secure the upload
-  if ( (btlVersion >= 0X0310) && !WaitForACK() ) {
+  if ( (btlVersion >= PROTOCOL_INFO_OFFSET_VER) && !WaitForACK() ) {
     printf("\n  ** Error or timeout while waiting START ACK from the bootloader.\n");
     error = 1;
     goto exit;
@@ -601,12 +659,12 @@ int main(int argc, char *argv[]) {
   while( bytesRead > 0 ) {
     // Send a 1024 bytes bloc (even if eof) of HID_TX_SIZE-1 bytes packets
     // Value are voluntarly hard coded
-    for( uint16_t i = 0; i < 1024 ; i += (HID_TX_SIZE-1) ) {
+    for( uint16_t i = 0; i < 1024 ; i += (CLIENT_TX_REPORT_SIZE-1) ) {
 
-      memcpy(&USB_Buffer[1], FileBlock1024 + i, HID_TX_SIZE - 1 );
+      memcpy(&USB_Buffer[1], FileBlock1024 + i, CLIENT_TX_REPORT_SIZE - 1 );
 
       // Update the checksum
-      for ( uint8_t c = 1 ; c <= HID_TX_SIZE - 1 ; c++ )
+      for ( uint8_t c = 1 ; c <= CLIENT_TX_REPORT_SIZE - 1 ; c++ )
         cksum ^= USB_Buffer[c];
 
       // Send data block to USB
@@ -616,7 +674,7 @@ int main(int argc, char *argv[]) {
         goto exit;
       }
 
-      bytesSent += ( HID_TX_SIZE - 1 );
+      bytesSent += ( CLIENT_TX_REPORT_SIZE - 1 );
       Sleep_m(1);
 
       if ( !dumpSector && !ideEmb) {
@@ -658,7 +716,7 @@ int main(int argc, char *argv[]) {
   }
 
   // Since the version 3.10, we control the checksum
-  if ( (btlVersion >= 0X0310) ) {
+  if ( (btlVersion >= PROTOCOL_INFO_OFFSET_VER) ) {
     if ( !WaitForChecksum(cksum) )
       printf("  ** Checksum error. Firmware could be corrupted. !\n");
     else

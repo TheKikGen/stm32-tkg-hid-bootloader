@@ -51,9 +51,9 @@ __ __| |           |  /_) |     ___|             |           |
 #ifndef COMMON_H_
 #define COMMON_H_
 
-// Firmware version : 3.1
+// Firmware version : 3.5 (bcdDevice = 0x0350)
 #define VERSION_MAJOR 0X03
-#define VERSION_MINOR 0x20
+#define VERSION_MINOR 0x50
 
 // Memory addresses common for all the STM32F103 family
 
@@ -78,8 +78,26 @@ __ __| |           |  /_) |     ___|             |           |
 // Magic word to enter the bootloader
 #define MAGIC_WORD1 0x424C
 
-// macro to check if user code present in flash memory
-#define CHECK_USER_CODE(addr) ( ( (*(volatile uint32_t *) addr ) & 0x2FFE0000 ) != SRAM_BASE )
+// Initial stack pointer (MSP) in the user vector table: must point into the
+// F103 SRAM range. STM32F103x has at most 20 KB of SRAM (0x20000000-0x20004FFF);
+// accept the common 8/20/64 KB ranges but reject Flash/erased values (0xFFFFFFFF).
+#define IS_VALID_USER_MSP(msp) \
+	( ((uint32_t)(msp) >= SRAM_BASE_ADDR) && ((uint32_t)(msp) <= 0x20010000U) )
+
+// Reset handler entry in the user vector table: inside the Flash area
+// available after the bootloader, and Thumb bit (bit 0) set.
+#define IS_VALID_USER_RESET(reset) \
+	( ((uint32_t)(reset) >= USER_ADDR) && \
+	  ((uint32_t)(reset) < (FLASH_BASE_ADDR + 0x7FFFF)) && \
+	  (((uint32_t)(reset) & 1U) == 1U) )
+
+// macro to check if user code is present and valid in flash memory:
+// MSP must look like a RAM address and the Reset handler must be a valid
+// Flash address (Thumb bit set). A blank or erased vector table fails the
+// MSP check (0xFFFFFFFF).
+#define CHECK_USER_CODE(addr) \
+	( !IS_VALID_USER_MSP(*(volatile uint32_t *)(addr)) || \
+	  !IS_VALID_USER_RESET(*(volatile uint32_t *)((addr) + 4U)) )
 
 // macro to detect a high density device from the flash memory size
 #define MCU_REPORT_FLASH_MEMORY *((uint16_t *)0x1FFFF7E0)
@@ -88,14 +106,15 @@ __ __| |           |  /_) |     ___|             |           |
 // macro to validate a flash address
 #define IS_VALID_FLASH_ADDRESS(addr) ( ((addr) >= FLASH_BASE_ADDR) && ((addr) < (FLASH_BASE_ADDR + 0x7FFFF) ) )
 
-// uSec delay macro (not really accurate !)
-#define SLEEP_U(us) delay((uint32_t)(7*us))
+// Delay functions (SysTick based, calibrated with SystemCoreClock).
+// The argument unit is given by the macro: delay_us() for microseconds,
+// delay_ms() for milliseconds.
+void delay_us(uint32_t us);
+void delay_ms(uint32_t ms);
 
-// millis delay macro
-#define SLEEP_M(ms) delay((uint32_t)(72*ms*100))
-
-// seconds delay macro
-#define SLEEP_S(s) delay((uint32_t)(72*s*100000))
+#define SLEEP_U(us) delay_us((uint32_t)(us))
+#define SLEEP_M(ms) delay_ms((uint32_t)(ms))
+#define SLEEP_S(s)  delay_ms((uint32_t)((s) * 1000U))
 
 // BTL Commands
 typedef enum {
@@ -116,7 +135,7 @@ typedef enum {
 } BootloaderState_t;
 
 /* Function Prototypes */
-void delay(uint32_t timeout);
+// SysTick delay helpers are declared above (delay_us / delay_ms).
 
 // Jump to user code
 void BigJump(void);
