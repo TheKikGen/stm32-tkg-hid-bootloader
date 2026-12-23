@@ -57,6 +57,7 @@ stm32-tkg-hid-bootloader/
 ├── tools/                            # Outils complémentaires
 │   ├── tkg_hid_btl_uploader/         # Ancien sketch Arduino (legacy)
 │   ├── genupdater.sh                 # Construit tous les updaters F1
+│   ├── build_all.sh                  # F1 + F4 + headers uploader + updaters F1
 │   ├── gencarray.c                   # Générateur de tableaux C
 │   └── genhid.sh                     # Script de mise à jour des headers binaires
 ├── README.md                         # Documentation publique utilisateur
