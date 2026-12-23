@@ -10,7 +10,7 @@ This is a lightweight HID (Human Interface Device) driverless bootloader for the
 It was inspired by [the original project](https://github.com/bootsector/stm32-hid-bootloader) from bootsector and Vassilis Serasidis' derivated version, with deep optimizations, hardening and full F4 porting.
 
 - **No bulky HAL libraries**: Written in bare-metal register-level C with CMSIS SDK for minimal size and maximum reliability.
-- **STM32F1**: Footprint under 3 KB (fits in 4 KB allocated / 2 high-density pages). User application starts at `0x08001000`.
+- **STM32F1**: Footprint under 4 KB (fits in 4 KB allocated / 2 high-density pages). User application starts at `0x08001000`.
 - **STM32F4**: Footprint under 3.5 KB (fits in Sector 0 16 KB). User application starts at Sector 1 (`0x08004000`). Native internal USB OTG FS D+ pull-up software disconnect (`DCTL.SDIS`).
 - **Reliable USB enumeration**: Active hardware/software disconnect pulse (SE0) on startup to guarantee re-enumeration across all hubs and operating systems; full support for HID class requests (`SET_IDLE`, `SET_PROTOCOL`, etc.).  
 
@@ -19,6 +19,12 @@ It was not possible (reasonable) to keep the size under the 2K ( 1 HD flash page
 The TKG-FLASH has many new features, like info, dump, simulation mode, progression bar,compatibilty with the STM32DUINO platform, and can be easily integrated in the Arduino IDE
 
 Since version 3.10, a xor checksum control is done at the end of the flashing process. Current bootloader and TKG-Flash version is 3.5 (bcdDevice `0x0350`).
+
+## USB identifiers
+
+- **VID**: `0x1209` (pid.codes open-source USB VID)
+- **PID**: `0xBEBA`
+- **Class**: generic HID (Report ID 0, 64 bytes OUT, 8 bytes IN)
 
 ## Protocol compatibility
 
@@ -160,7 +166,7 @@ make BTL_TARGET=generic_pc13        # embeds ../F1/bootloader_only_binaries/tkg_
 tools/genupdater.sh
 ```
 
-The updater is linked with `VECTOR_TABLE_OFFSET=0x1000` / `FLASH ORIGIN = 0x08001000`
+The updater is linked with `FLASH ORIGIN = 0x08001000`
 (`STM32F103C8T6_updater.ld`) and reserves 16 KB after the bootloader; make sure your
 user application linker script does not overlap that area.
 
@@ -297,6 +303,12 @@ To run your user firmware with this bootloader, the application binary must be l
 | **STM32F1** (F103) | 4 KB (2 High-Density pages) | `0x08001000` | `rom (rx) : ORIGIN = 0x08001000, LENGTH = <FLASH_SIZE> - 4K` |
 | **STM32F4** (F401/F411/F407) | 16 KB (Sector 0) | `0x08004000` | `rom (rx) : ORIGIN = 0x08004000, LENGTH = <FLASH_SIZE> - 16K` |
 
+Also set the vector table address at startup in `main()`:
+``````c
+SCB->VTOR = 0x08001000;   /* F1 */
+SCB->VTOR = 0x08004000;   /* F4 */
+``````
+
 ### STM32F4 Application Linker Script Example (e.g. BlackPill STM32F401CC - 256K Flash / 64K RAM):
 ``````ld
 MEMORY
@@ -305,12 +317,107 @@ MEMORY
   FLASH (rx)  : ORIGIN = 0x08004000, LENGTH = 240K  /* 256K - 16K (Sector 0) */
 }
 ``````
-Remember to relocate the vector table at application startup in `main()`:
-``````c
-SCB->VTOR = 0x08004000;
-``````
+
+# Project structure
+
+```text
+stm32-tkg-hid-bootloader/
+├── F1/                               # STM32F10x implementation (Cortex-M3)
+│   ├── CMSIS/                        # CMSIS Core and ST STM32F10x device files
+│   ├── Inc/                          # F1 headers (common.h, config.h, flash.h, hid.h, usb.h)
+│   ├── Src/                          # F1 sources (main.c, flash.c, hid.c, usb.c)
+│   ├── bootloader_only_binaries/     # 15 prebuilt F1 binaries (~3.1 KB each)
+│   ├── Makefile                      # F1 modular Makefile
+│   ├── STM32F103C8T6.ld              # F1 linker script (4 KB Flash at 0x08000000)
+│   └── make_all.sh                   # Build all F1 targets
+├── F4/                               # STM32F4xx implementation (Cortex-M4F)
+│   ├── CMSIS/                        # CMSIS Core and ST STM32F4xx device files
+│   ├── Inc/                          # F4 headers (common.h, config.h, flash.h, hid.h, usb.h)
+│   ├── Src/                          # F4 sources (main.c, flash.c, hid.c, usb.c)
+│   ├── bootloader_only_binaries/     # 4 prebuilt F4 binaries (~3.5 KB each)
+│   ├── Makefile                      # F4 modular Makefile
+│   ├── STM32F401.ld                  # F4 linker script (16 KB Flash Sector 0)
+│   └── make_all.sh                   # Build all F4 targets
+├── F1-updater/                       # F1 bootloader updater application (C)
+│   ├── Inc/                          # updater.h, config.h (LED per target)
+│   ├── Src/main.c                    # Writes the embedded bootloader at 0x08000000 + magic reset
+│   ├── STM32F103C8T6_updater.ld      # Linker script at 0x08001000
+│   ├── Makefile                      # BTL_TARGET=generic_pc13 (embeds the .bin)
+│   └── updater_binaries/             # 15 binaries tkg_btl_updater_<target>.bin
+├── cli/                              # Command line flashing tool
+│   ├── hidapi/                       # Cross-platform hidapi library
+│   ├── binaries_dist/                # Built executables (Linux & Windows)
+│   ├── tkg-flash.c                   # CLI source (100% HID, no serial)
+│   ├── Makefile                      # Linux / macOS / Windows Makefile
+│   ├── Makefile.linux                # Linux Makefile (libusb or libudev)
+│   └── Makefile.win                  # MinGW Windows cross-compilation Makefile
+├── web/                              # Web Firmware Updater
+│   └── tkg-hid-webcli.html           # Standalone WebHID HTML/JS interface
+├── tools/                            # Build scripts
+│   ├── genupdater.sh                 # Build all F1 updaters
+│   └── build_all.sh                  # F1 + F4 + F1 updaters
+├── doc/                              # Bootloader logic diagram
+└── README.md                         # This documentation
+```
+
+# Technical architecture
+
+## USB bus and soft-disconnect
+
+* **Problem solved**: the USB host did not always detect the MCU reset when the 1.5 kΩ pull-up stayed powered (e.g. BluePill).
+* **STM32F1 solution**:
+  * In `USB_Shutdown()`, PA12 (D+) is actively driven to 0 V in push-pull 50 MHz output for 25 ms, generating a physical line reset (SE0).
+  * In `USB_Init()`, PA11 and PA12 are configured as *Input Floating* (`GPIO_CRH_CNF_0`), as per the ST RM0008 transceiver specification.
+  * HID class requests (`SET_IDLE` 0x0A, `SET_PROTOCOL` 0x0B) and `CLEAR_FEATURE` are acknowledged with a ZLP to satisfy Windows/macOS host drivers.
+  * The `ISTR_RESET` wait is protected by a safety timeout.
+* **STM32F4 solution**:
+  * The `USB_OTG_FS` controller (Synopsys DWC2) has an internal 1.5 kΩ pull-up software-controlled through `DCTL.SDIS`.
+  * Native software disconnect: `USB_OTG_FS_DEV->DCTL |= USB_OTG_DCTL_SDIS`.
+  * Reconnect: `USB_OTG_FS_DEV->DCTL &= ~USB_OTG_DCTL_SDIS`.
+  * PA11 and PA12 configured as alternate function AF10 (`OTG_FS`).
+  * Transceiver powered up and hardware VBUS detection disabled (`GCCFG.NOVBUSSENS`) to work on boards without VBUS wiring.
+
+## Flash memory
+
+| Parameter | STM32F1 | STM32F4 |
+| :--- | :--- | :--- |
+| **Flash organisation** | Uniform pages (1 KB or 2 KB) | Asymmetric sectors (S0-S3: 16 KB, S4: 64 KB, S5+: 128 KB) |
+| **Bootloader area** | 4 KB (`0x08000000` - `0x08000FFF`) | 16 KB (`0x08000000` - `0x08003FFF` = Sector 0) |
+| **Application area (`USER_ADDR`)** | `0x08001000` | `0x08004000` (Sector 1) |
+| **Write mode** | 16-bit half-word (`FLASH_CR_PG`) | 32-bit word (`FLASH_CR_PG` + `FLASH_CR_PSIZE_1`) |
+| **Erase** | By page (`FLASH_CR_PER`) | By sector (`FLASH_CR_SER` + sector number) |
+
+## HID communication protocol
+
+1. **Host -> Bootloader**: 64-byte reports sent by the host with `SET_REPORT` on **EP0 OUT**.
+2. **Bootloader -> Host**: 8-byte replies/acks sent by the bootloader on **EP1 IN**.
+3. **Commands**:
+   * Header signature: `'B', 'T', 'L', 'D', 'C', 'M', 'D', 2`
+   * `CMD_START` (0): starts the flashing session, resets counters and XOR checksum.
+   * `CMD_END` (1): ends flashing, returns the computed checksum, triggers the reboot.
+   * `CMD_ACK` (2): ack sent by the bootloader after each 1024-byte block.
+   * `CMD_INFO` (3): returns the Flash size (KB), base offset in byte 2 (`16` for F4 -> `0x08004000`, `4` for F1 -> `0x08001000`), bootloader version in bytes 3-4 (since 3.5).
+   * `CMD_PAGE_OFFSET` (4): allows shifting the base address.
+   * `CMD_SIMUL` (5): simulation mode (checksum computed without writing Flash).
+
+## Bootloader entry conditions
+
+The bootloader takes control if any of the following is true:
+1. No valid application at `USER_ADDR` (MSP and reset handler checked).
+2. Magic word `0x424C` (`MAGIC_WORD1`) in the backup register:
+   * F1: `BKP->DR10`
+   * F4: `RTC->BKP0R`
+3. Double reset: the bootloader temporarily arms the magic word during the 2-second slow LED blink phase at startup. If a second reset occurs in this window, the bootloader starts.
+4. BOOT1 jumper set to HIGH.
+5. `CMD_START` received on the USB port during the 1.5-second listening window.
 
 # Building the Bootloader Binaries
+
+### Prerequisites (Ubuntu/Debian host):
+```bash
+sudo apt-get update
+sudo apt-get install -y gcc-arm-none-eabi build-essential libusb-1.0-0-dev mingw-w64
+```
 
 ### All at once (F1 + F4 + F1 updaters):
 ``````bash
@@ -324,6 +431,8 @@ This rebuilds the F1/F4 bootloaders and the F1 updater binaries from those same
 cd F1
 bash make_all.sh
 # Binaries are exported to F1/bootloader_only_binaries/
+# Single target (e.g. BluePill PC13):
+make generic-pc13
 ``````
 
 ### STM32F4:
@@ -331,6 +440,11 @@ bash make_all.sh
 cd F4
 bash make_all.sh
 # Binaries are exported to F4/bootloader_only_binaries/
+# Single target:
+make blackpill-f401    # BlackPill STM32F401CC (LED PC13, HSE 25MHz)
+make blackpill-f411    # BlackPill STM32F411CE (LED PC13, HSE 25MHz)
+make discovery-f407    # STM32F4-Discovery F407VG (LED PD12, HSE 8MHz)
+make generic-pa1       # Generic F4 target (LED PA1, HSE 25MHz)
 ``````
 
 ### CLI Flasher (`tkg-flash`):
@@ -343,3 +457,54 @@ make -f Makefile.win
 # Binaries are exported to cli/binaries_dist/
 ``````
 
+# Hardware test and validation guide
+
+## Step 1: program the bootloader via ST-Link / SWD
+* **STM32F103 (BluePill)**:
+  ```bash
+  st-flash write F1/bootloader_only_binaries/tkg_hid_generic_pc13.bin 0x08000000
+  ```
+* **STM32F401 / STM32F411 (BlackPill)**:
+  ```bash
+  st-flash write F4/bootloader_only_binaries/tkg_hid_blackpill_f401.bin 0x08000000
+  # or for F411:
+  st-flash write F4/bootloader_only_binaries/tkg_hid_blackpill_f411.bin 0x08000000
+  ```
+
+## Step 2: check USB detection
+Connect the board to the PC over USB:
+1. The LED blinks 3 times slowly.
+2. Without user firmware, the board stays in bootloader mode (fast blink).
+3. Check with `lsusb` under Linux:
+   ```bash
+   lsusb -d 1209:beba
+   # Should show: Bus ... Device ...: ID 1209:beba Generic HID device (TKGL BTL)
+   ```
+4. Check with the CLI:
+   ```bash
+   ./cli/binaries_dist/tkg-flash -info
+   ```
+   Should report the MCU information (version 0350, memory size, offset and base address).
+
+## Step 3: flash a test application
+* **Simulation test (no Flash write)**:
+  ```bash
+  ./cli/binaries_dist/tkg-flash mon_application.bin -sim
+  ```
+* **Real flash**:
+  ```bash
+  ./cli/binaries_dist/tkg-flash mon_application.bin -w=15
+  ```
+* **Flash from the Web Updater**:
+  Open `web/tkg-hid-webcli.html` in Chrome/Edge, click "Authorize / Scan", select the `TKGL BTL` device, then drag and drop the `.bin` file.
+
+# Backlog / next steps
+
+1. **Hardware bench tests**:
+   - Test hot enumeration / disconnect on USB 2.0 and USB 3.0 hubs.
+   - Validate the double-reset behaviour on real BlackPill boards.
+2. **Possible new F4 targets**:
+   - Targets with a specific crystal (e.g. 12 MHz or 16 MHz on custom boards, adjusting the PLL dividers in `main.c`).
+   - Targets with a dual LED or a user button dedicated to bootloader entry.
+3. **CI/CD integration**:
+   - Add a GitHub Action to build all F1/F4 targets and the Linux/Windows CLI binaries on each commit or release tag.
