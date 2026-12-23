@@ -143,9 +143,11 @@ Procedure (no ST-Link needed, uses the bootloader already present):
    ```
    tkg-flash F1-updater/updater_binaries/tkg_btl_updater_generic_pc13.bin
    ```
-3. The updater starts (3 fast blinks), writes the new bootloader to `0x08000000`
-   (steady LED then reboot into bootloader mode). If the CRC check fails it blinks
-   fast forever and does not touch anything else.
+3. The updater starts (3 fast blinks), writes the new bootloader to `0x08000000`,
+   verifies it by CRC32 and checks that the bootloader version read back
+   (bcdDevice in the USB device descriptor, expected `0x0350` for 3.5) matches.
+   On success it does a **slow blink** (3 × 300 ms) then reboots into bootloader
+   mode. If any check fails it blinks fast forever and does not reboot.
 4. The board is now in bootloader mode with the new bootloader. Flash your user
    firmware as usual.
 

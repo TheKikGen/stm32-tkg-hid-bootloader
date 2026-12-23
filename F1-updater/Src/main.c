@@ -4,8 +4,9 @@
  * This application is flashed at 0x08001000 (USER_ADDR), i.e. above the
  * existing TKG HID bootloader. At startup the current bootloader jumps to it;
  * it then rewrites the bootloader area (0x08000000..0x08000FFF) with the new
- * bootloader image embedded in tkg_bootloader_image[], checks the CRC and
- * arms the magic word so the next reset enters bootloader mode.
+ * bootloader image embedded in tkg_bootloader_image[], checks the CRC and the
+ * bootloader version (bcdDevice read back from the written image), and arms
+ * the magic word so the next reset enters bootloader mode.
  *
  * It never writes below 0x08000000 nor above 0x08000FFF.
  */
@@ -193,6 +194,26 @@ void reboot_to_bootloader(void)
 }
 
 ///////////////////////////////////////////////////////////////////////////////
+// Locate the USB device descriptor in an image and return its bcdDevice
+// (VERSION_MINOR in low byte, VERSION_MAJOR in high byte).
+///////////////////////////////////////////////////////////////////////////////
+static int find_bcd_device(const uint8_t *img, uint32_t size, uint16_t *version)
+{
+    for (uint32_t i = 0; i + BTL_USB_VIDPID_OFFSET + 4U <= size; i++) {
+        if (img[i] == BTL_USB_DESC_LEN && img[i + 1U] == BTL_USB_DESC_TYPE &&
+            img[i + BTL_USB_VIDPID_OFFSET] == BTL_USB_VID_L &&
+            img[i + BTL_USB_VIDPID_OFFSET + 1U] == BTL_USB_VID_H &&
+            img[i + BTL_USB_VIDPID_OFFSET + 2U] == BTL_USB_PID_L &&
+            img[i + BTL_USB_VIDPID_OFFSET + 3U] == BTL_USB_PID_H) {
+            *version = (uint16_t)(img[i + BTL_BCD_MINOR_DESC_OFFSET] |
+                                  (img[i + BTL_BCD_MAJOR_DESC_OFFSET] << 8));
+            return 0;
+        }
+    }
+    return -1;
+}
+
+///////////////////////////////////////////////////////////////////////////////
 // Main entry
 ///////////////////////////////////////////////////////////////////////////////
 static int write_bootloader(void)
@@ -216,6 +237,24 @@ static int write_bootloader(void)
         flash_crc32((const uint8_t *)BTL_ADDR, size)) {
         return -5;
     }
+
+    /* Verify the bootloader version read back from the written image.
+     * Scan the image for the USB device descriptor (VID 0x1209 / PID 0xBEBA)
+     * and read its bcdDevice bytes (VERSION_MINOR then VERSION_MAJOR). */
+    {
+        uint16_t version = 0;
+        if (find_bcd_device((const uint8_t *)BTL_ADDR, size, &version) != 0) {
+            return -6;
+        }
+        if (version != BTL_EXPECTED_VERSION) {
+            return -7;
+        }
+        uint16_t src_version = 0;
+        if (find_bcd_device(tkg_bootloader_image, size, &src_version) != 0 ||
+            src_version != version) {
+            return -8;
+        }
+    }
     return 0;
 }
 
@@ -238,13 +277,16 @@ void Reset_Handler(void)
     int rc = write_bootloader();
 
     if (rc == 0) {
-        /* Success: steady LED for 200 ms then enter bootloader mode */
-        led_set(1);
-        delay_ms(200);
-        led_set(0);
+        /* Success + version verified: slow blink (300 ms ON/OFF) for a
+         * few cycles, then enter bootloader mode. */
+        for (uint32_t i = 0; i < 3; i++) {
+            led_set(1); delay_ms(300);
+            led_set(0); delay_ms(300);
+        }
         reboot_to_bootloader();
     } else {
-        /* Error: fast endless blink, do not reset (bootloader untouched?) */
+        /* Error (write/CRC/version): fast endless blink, do not reset.
+         * The already-installed bootloader is not rebooted into. */
         for (;;) {
             led_set(1); delay_ms(100);
             led_set(0); delay_ms(100);

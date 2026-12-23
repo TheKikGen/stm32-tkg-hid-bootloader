@@ -29,9 +29,30 @@ int  flash_erase_page(uint32_t addr, uint32_t page_size);
 int  flash_program_page(uint32_t addr, const uint8_t *data, uint32_t len);
 uint32_t flash_crc32(const uint8_t *data, uint32_t len);
 
-/* Bootloader image embedded in the updater (generated .h) */
+/* Bootloader image embedded in the updater (generated .inc) */
 extern const uint8_t tkg_bootloader_image[];
 extern const uint32_t tkg_bootloader_size;
+
+/* Expected bootloader version (bcdDevice) of the embedded image.
+ * The updater refuses to reboot into bootloader mode if the version read
+ * back from the written bootloader does not match. */
+#define BTL_EXPECTED_VERSION_MAJOR 0x03U
+#define BTL_EXPECTED_VERSION_MINOR 0x50U
+#define BTL_EXPECTED_VERSION       ((BTL_EXPECTED_VERSION_MAJOR << 8) | BTL_EXPECTED_VERSION_MINOR)
+
+/* USB device descriptor (bLength 0x12, type 0x01) inside the bootloader
+ * image: idVendor 0x1209 (bytes 8-9), idProduct 0xBEBA (bytes 10-11),
+ * bcdDevice VERSION_MINOR/VERSION_MAJOR (bytes 12-13). The descriptor is
+ * located by scanning the image for the VID/PID pattern. */
+#define BTL_USB_DESC_LEN           0x12U
+#define BTL_USB_DESC_TYPE          0x01U
+#define BTL_USB_VID_L              0x09U
+#define BTL_USB_VID_H              0x12U
+#define BTL_USB_PID_L              0xBAU
+#define BTL_USB_PID_H              0xBEU
+#define BTL_USB_VIDPID_OFFSET      8U    /* idVendor/idProduct in descriptor */
+#define BTL_BCD_MINOR_DESC_OFFSET  12U   /* bcdDevice low byte  (VERSION_MINOR) */
+#define BTL_BCD_MAJOR_DESC_OFFSET  13U   /* bcdDevice high byte (VERSION_MAJOR) */
 
 /* Reboot into bootloader mode (magic word + system reset) */
 void reboot_to_bootloader(void);
