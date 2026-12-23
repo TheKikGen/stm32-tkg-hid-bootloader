@@ -312,13 +312,12 @@ SCB->VTOR = 0x08004000;
 
 # Building the Bootloader Binaries
 
-### All at once (F1 + F4 + uploader headers + F1 updaters):
+### All at once (F1 + F4 + F1 updaters):
 ``````bash
 tools/build_all.sh
 ``````
-This rebuilds the F1/F4 bootloaders, regenerates the uploader headers from the
-fresh `.bin` files and rebuilds the F1 updater binaries from those same `.bin`
-files, so the updater always embeds the current bootloader.
+This rebuilds the F1/F4 bootloaders and the F1 updater binaries from those same
+`.bin` files, so the updater always embeds the current bootloader.
 
 ### STM32F1:
 ``````bash

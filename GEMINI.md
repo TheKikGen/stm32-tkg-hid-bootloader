@@ -54,12 +54,9 @@ stm32-tkg-hid-bootloader/
 │   ├── STM32F103C8T6_updater.ld      # Linker script lié à 0x08001000
 │   ├── Makefile                      # BTL_TARGET=generic_pc13 (embarque le .bin)
 │   └── updater_binaries/             # 15 binaires tkg_btl_updater_<cible>.bin
-├── tools/                            # Outils complémentaires
-│   ├── tkg_hid_btl_uploader/         # Ancien sketch Arduino (legacy)
+├── tools/                            # Scripts de construction
 │   ├── genupdater.sh                 # Construit tous les updaters F1
-│   ├── build_all.sh                  # F1 + F4 + headers uploader + updaters F1
-│   ├── gencarray.c                   # Générateur de tableaux C
-│   └── genhid.sh                     # Script de mise à jour des headers binaires
+│   └── build_all.sh                  # F1 + F4 + updaters F1
 ├── README.md                         # Documentation publique utilisateur
 └── GEMINI.md                         # Guide d'architecture et de reprise technique
 ```
