@@ -208,13 +208,7 @@ function resetNotices(){
   showNotice("rebootMsg", "", "warn");
   showNotice("validationMsg", "", "");
 }
-function readDeviceVersion(infoBytes){
-  // Preferred source: CMD_INFO reply bytes [3] (minor) and [4] (major),
-  // reported by bootloader >= 3.5 (0x00/0x00 on older bootloaders).
-  if(infoBytes && infoBytes.length >= 5){
-    const lo = infoBytes[3], hi = infoBytes[4];
-    if(lo !== 0 || hi !== 0) return ((hi << 8) | lo) & 0xFFFF;
-  }
+function readBcdDevice(){
   if(!hid) return null;
   // HIDDevice.version (bcdDevice) is a number in current Chromium; older
   // builds may expose a string or omit it.
@@ -236,11 +230,21 @@ function readDeviceVersion(infoBytes){
   return null;
 }
 
+function readDeviceVersion(infoBytes){
+  // Preferred source: CMD_INFO reply bytes [3] (minor) and [4] (major),
+  // reported by bootloader >= 3.5 (0x00/0x00 on older bootloaders).
+  if(infoBytes && infoBytes.length >= 5){
+    const lo = infoBytes[3], hi = infoBytes[4];
+    if(lo !== 0 || hi !== 0) return ((hi << 8) | lo) & 0xFFFF;
+  }
+  return readBcdDevice();
+}
+
 function setBootInfoUI(){
   $("ver").textContent = info.version !== null && info.version !== undefined
     ? "0x" + info.version.toString(16).toUpperCase().padStart(4, "0")
       + (info.versionHint ? " (" + info.versionHint + ")" : "")
-    : "—";
+    : (info.versionHint === "unknown" ? "0x???? (version not readable)" : "—");
 
   $("mem").textContent = info.memKB ?? "—";
   $("page").textContent = info.pageSize ?? "—";
@@ -423,6 +427,7 @@ async function readInfo(){
   const t0 = performance.now();
   let reopened = false;
   let lastErr = null;
+  let infoRetries = 0;
 
   while(true){
     try{
@@ -433,8 +438,16 @@ async function readInfo(){
 
       // Device bootloader version: CMD_INFO bytes [3-4] (bootloader >= 3.5),
       // else WebHID HIDDevice.version (bcdDevice), else productName.
-      // Never invent a value.
-      const devVer = readDeviceVersion(u8);
+      // Never invent a value. If the version is still unknown on this INFO
+      // reply, retry a few times: the first report right after open() can be
+      // lost or incomplete on some stacks.
+      let devVer = readDeviceVersion(u8);
+      if(devVer === null && infoRetries < 4 && (performance.now() - t0) < 10000){
+        infoRetries++;
+        log("INFO: version not available yet, retry");
+        await sleepMs(120);
+        continue;
+      }
       if(devVer !== null && devVer < FW.PROTOCOL_MIN_VER){
         const err = new Error("Bootloader version 0x" + devVer.toString(16).toUpperCase() +
                               " is too old (need >= 0x" + FW.PROTOCOL_MIN_VER.toString(16).toUpperCase() + ")");
@@ -442,7 +455,7 @@ async function readInfo(){
         throw err;
       }
       info.version = devVer;
-      info.versionHint = (devVer === null) ? null
+      info.versionHint = (devVer === null) ? "unknown"
                       : (devVer < 0x0350) ? "older, compatible" : "current";
       // Current protocol is 3.20; 3.10 is compatible (same wire format).
       info.protocolMode = (devVer !== null && devVer >= FW.PROTOCOL_F4_VER) ? "3.20" : "3.10";

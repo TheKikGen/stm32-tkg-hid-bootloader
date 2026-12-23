@@ -37,7 +37,7 @@ Note: the version reported by the bootloader (bcdDevice in the HID device descri
 
 # Entering the bootloader
 
-* "Double push" on the reset button (resetting during the initial LED blinking phase arms the bootloader)
+* "Double push" on the reset button (reset during the 2-second arming blink phase at startup; two pushes not necessarily close enter bootloader mode at the next reset)
 * BOOT1 set to HIGH (permanent jumper override)
 * Writing the value **0x424C** in the backup register (`BKP->DR10` on F1, `RTC->BKP0R` on F4) before software reset
 * An active START command from `tkg-flash` CLI or the Web Firmware Updater

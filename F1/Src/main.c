@@ -194,14 +194,15 @@ void Reset_Handler(void)
 	SET_BIT(PWR->CR, PWR_CR_DBP);
 
 	if ( ! MustEnterBooloader ) {
-			// If reset occurs before the end of loop,
-			// that will activate bootloader mode at the next reset
-
+			// "Double reset" arming window: while the magic word is stored,
+			// any reset during the slow blink sequence (2 s here) enters
+			// bootloader mode at the next reset. A wider window makes the
+			// double-click easy to perform.
 			WRITE_REG(BKP->BACKUP_REG, MAGIC_WORD1);
 
-			for (uint32_t i = 0 ; i<3 ; i++) {
-				LED1_ON;  SLEEP_M(200);
-				LED1_OFF;	SLEEP_M(200);
+			for (uint32_t i = 0 ; i<4 ; i++) {
+				LED1_ON;  SLEEP_M(250);
+				LED1_OFF;	SLEEP_M(250);
 			}
 	}
 
