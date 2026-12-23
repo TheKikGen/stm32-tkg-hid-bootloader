@@ -48,8 +48,15 @@ stm32-tkg-hid-bootloader/
 │   └── Makefile.win                  # Makefile cross-compilation MinGW Windows
 ├── web/                              # Web Firmware Updater
 │   └── tkg-hid-webcli.html           # Interface WebHID HTML/JS autonome
+├── F1-updater/                       # Application C de mise à jour du bootloader F1
+│   ├── Inc/                          # updater.h, config.h (LED par cible)
+│   ├── Src/main.c                    # Écrit le bootloader embarqué à 0x08000000 + reset magique
+│   ├── STM32F103C8T6_updater.ld      # Linker script lié à 0x08001000
+│   ├── Makefile                      # BTL_TARGET=generic_pc13 (embarque le .bin)
+│   └── updater_binaries/             # 15 binaires tkg_btl_updater_<cible>.bin
 ├── tools/                            # Outils complémentaires
-│   ├── tkg_hid_btl_uploader/         # Sketch Arduino de flashage sans ST-Link
+│   ├── tkg_hid_btl_uploader/         # Ancien sketch Arduino (legacy)
+│   ├── genupdater.sh                 # Construit tous les updaters F1
 │   ├── gencarray.c                   # Générateur de tableaux C
 │   └── genhid.sh                     # Script de mise à jour des headers binaires
 ├── README.md                         # Documentation publique utilisateur

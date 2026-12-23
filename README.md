@@ -125,33 +125,47 @@ You must use an Hid compatible browser. Your device must be in "bootloader" stat
 You can test it directly online here : https://thekikgen.github.io/tkg-hid-webcli.html
 
 
-# How to upgrade from your current bootoader
+# How to upgrade from your current bootloader (STM32F1)
 
-A special stm32duino sketch project can be found at https://github.com/TheKikGen/stm32-tkg-hid-bootloader/tree/master/tools/tkg_hid_btl_uploader
+A dedicated **bootloader updater application** is provided in `F1-updater/`. It is a
+bare-metal C application linked at `0x08001000` (just above the existing 4 KB
+bootloader) that embeds the new bootloader image. When launched by the current
+bootloader it rewrites the bootloader area (`0x08000000..0x08000FFF`), verifies
+the CRC, then arms the magic word and reboots into bootloader mode.
 
-* Load the project in the Arduino IDE
-* Specify the right uploading method in th "tools" menu, corresponding to your current bootloader
-* uncomment one of the target in the .ino source. Usually for a Bluepill STM32F103C you will choose GENERIC_PC13.
-``````
-// --- TARGETS ---
-#define GENERIC_PC13
-//#define MIDITECH_MIDIFACE
-//#define MIDIPLUS_SMART_PAD
-``````
-* The flash operation will start and the new bootloader will be written at 0x08000000.
-* You can open a serial terminal to get a small report and check eventual error messages.
-``````
-STM32F1 TKGL HID BOOTLOADER UPGRADE BY THE KIGEN LABS
-HID Bootloader size is 3044 bytes.
-Upgrading............
-3044 bytes written.
-Bootloader flashed.
-Please reset the board.
-``````
+Prebuilt updater binaries for every F1 target are in `F1-updater/updater_binaries/`:
+`tkg_btl_updater_generic_pc13.bin`, `tkg_btl_updater_maple_mini.bin`, etc.
 
-* "Double click" reset button to go directly in bootloader mode and flash your own firmware with tkg-flash
-* You can use "tkg-flash -info" to check the current bootloader firmware.
-* You can also use CTRL + ALT + S within the Arduino IDE to get a binary in the tkg_hid_btl_uploader directory.
+Procedure (no ST-Link needed, uses the bootloader already present):
+
+1. Enter the bootloader on the board (double reset, or `tkg-flash` / Web updater).
+2. Flash the updater matching your board with the normal tool:
+   ```
+   tkg-flash F1-updater/updater_binaries/tkg_btl_updater_generic_pc13.bin
+   ```
+3. The updater starts (3 fast blinks), writes the new bootloader to `0x08000000`
+   (steady LED then reboot into bootloader mode). If the CRC check fails it blinks
+   fast forever and does not touch anything else.
+4. The board is now in bootloader mode with the new bootloader. Flash your user
+   firmware as usual.
+
+### Building the updater
+
+```
+cd F1-updater
+make BTL_TARGET=generic_pc13        # embeds ../F1/bootloader_only_binaries/tkg_hid_generic_pc13.bin
+# or build all targets at once:
+tools/genupdater.sh
+```
+
+The updater is linked with `VECTOR_TABLE_OFFSET=0x1000` / `FLASH ORIGIN = 0x08001000`
+(`STM32F103C8T6_updater.ld`) and reserves 16 KB after the bootloader; make sure your
+user application linker script does not overlap that area.
+
+Alternatively, with an ST-Link / SWD, the bootloader can be written directly:
+```
+st-flash --reset write F1/bootloader_only_binaries/tkg_hid_generic_pc13.bin 0x08000000
+```
 
 # Arduino IDE integration
 
