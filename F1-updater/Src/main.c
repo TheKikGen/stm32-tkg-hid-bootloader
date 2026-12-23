@@ -222,14 +222,21 @@ static int write_bootloader(void)
     uint32_t size = tkg_bootloader_size;
 
     if (size == 0 || size > BTL_MAX_SIZE) return -1;
-    if ((size % page_size) != 0) return -2;
 
+    /* The bootloader image is not a multiple of the Flash page size (e.g.
+     * 3172 bytes on a 1024-byte page). Erase/write whole pages, padding the
+     * last one with 0xFF (erased Flash value). */
     for (uint32_t off = 0; off < size; off += page_size) {
-        const uint8_t *chunk = tkg_bootloader_image + off;
-        uint32_t chunk_len = page_size;
+        uint8_t page_buf[2048];
+        uint32_t remaining = size - off;
+        uint32_t chunk_len = (remaining < page_size) ? remaining : page_size;
+
+        for (uint32_t i = 0; i < page_size; i++) {
+            page_buf[i] = (i < chunk_len) ? tkg_bootloader_image[off + i] : 0xFFU;
+        }
 
         if (flash_erase_page(BTL_ADDR + off, page_size) != 0) return -3;
-        if (flash_program_page(BTL_ADDR + off, chunk, chunk_len) != 0) return -4;
+        if (flash_program_page(BTL_ADDR + off, page_buf, page_size) != 0) return -4;
     }
 
     /* Verify what was written */
@@ -260,6 +267,16 @@ static int write_bootloader(void)
 
 void Reset_Handler(void)
 {
+    /* Initialize .data and .bss (no startup file): SystemCoreClock and the
+     * clock prescaler tables live in .data and must be copied from Flash. */
+    extern uint32_t _sidata, _sdata, _edata, _sbss, _ebss;
+    for (uint32_t *src = &_sidata, *dst = &_sdata; dst < &_edata; ) {
+        *dst++ = *src++;
+    }
+    for (uint32_t *dst = &_sbss; dst < &_ebss; ) {
+        *dst++ = 0;
+    }
+
     SystemInit();
     /* system_stm32f10x.c hardcodes VECT_TAB_OFFSET 0x0, so relocate the
      * vector table to this application base ourselves. */
