@@ -10,6 +10,47 @@ void Reset_Handler(void);
 void BigJump(void);
 extern uint32_t _sidata, _sdata, _edata, _sbss, _ebss;
 
+///////////////////////////////////////////////////////////////////////////////
+// SysTick based busy-wait delay, calibrated with SystemCoreClock (HCLK).
+// SysTick runs on the core clock without interrupt and uses COUNTFLAG to
+// measure down-counts; long delays are split into 24-bit reload chunks.
+// For uSec and mSec, use SLEEP_U and SLEEP_M macros.
+///////////////////////////////////////////////////////////////////////////////
+static void delay_cycles(uint32_t cycles) {
+    SysTick->CTRL = 0;
+    SysTick->VAL = 0;
+    SysTick->CTRL = SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_ENABLE_Msk;
+
+    while (cycles) {
+        uint32_t chunk = (cycles > 0x00FFFFFFU) ? 0x00FFFFFFU : cycles;
+        cycles -= chunk;
+        SysTick->LOAD = chunk;
+        SysTick->VAL = 0;
+        while (!(SysTick->CTRL & SysTick_CTRL_COUNTFLAG_Msk)) {
+            ;
+        }
+    }
+    SysTick->CTRL = 0;
+}
+
+void delay_ms(uint32_t ms) {
+    uint32_t cyclesPerMs = SystemCoreClock / 1000U;
+    if (cyclesPerMs == 0) cyclesPerMs = 84000U;
+    while (ms--) {
+        delay_cycles(cyclesPerMs);
+    }
+}
+
+void delay_us(uint32_t us) {
+    uint32_t ticksPerUs = SystemCoreClock / 1000000U;
+    uint32_t cycles = (ticksPerUs ? ticksPerUs : 1U) * us;
+    if (cycles < us) {
+        delay_ms(us / 1000U);
+        return;
+    }
+    delay_cycles(cycles);
+}
+
 static void SetSysClock(void)
 {
     /* Enable HSE */
@@ -149,8 +190,11 @@ void Reset_Handler(void)
             SLEEP_M(20);
         }
 
+        // Let the last USB transfer (checksum reply) complete before
+        // shutting the peripheral down, then reboot into user firmware.
+        SLEEP_M(500);
         USB_Shutdown();
-        SLEEP_M(50);
+        SLEEP_M(10);
         NVIC_SystemReset();
     }
 

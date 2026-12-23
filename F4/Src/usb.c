@@ -15,6 +15,14 @@ static uint8_t setup_buffer[8];
 static uint8_t rx_buffer[64];
 static uint16_t rx_len = 0;
 static volatile uint8_t pending_address = 0;
+static volatile bool address_pending = false;
+
+void USB_SetAddress(uint8_t address)
+{
+    /* Programmed in the EP0 IN completion handler (after the status stage) */
+    pending_address = address & 0x7F;
+    address_pending = true;
+}
 
 void USB_Shutdown(void)
 {
@@ -126,13 +134,21 @@ void OTG_FS_IRQHandler(void)
     if (gintsts & USB_OTG_GINTSTS_USBRST) {
         USB_OTG_FS_GLOBAL->GINTSTS = USB_OTG_GINTSTS_USBRST;
         USB_OTG_FS_DEV->DCFG &= ~USB_OTG_DCFG_DAD;
+        address_pending = false;
+        pending_address = 0;
 
-        /* Setup EP0 OUT */
+        /* Configure EP0 IN as control endpoint, 64-byte packets.
+         * EPTYP=00 (control), MPSIZ=64, USBAEP=1, TXFNUM=0. */
+        USB_OTG_FS_INEP(0)->DIEPCTL =
+            USB_OTG_DIEPCTL_USBAEP | (64U & USB_OTG_DIEPCTL_MPSIZ);
+
+        /* Configure EP0 OUT as control endpoint, 64-byte packets. */
+        USB_OTG_FS_OUTEP(0)->DOEPCTL =
+            USB_OTG_DOEPCTL_USBAEP | (64U & 0x7FFU);
+
+        /* Arm EP0 OUT for one SETUP/OUT transaction (3 hc transfers) */
         USB_OTG_FS_OUTEP(0)->DOEPTSIZ = (3U << 29) | (1U << 19) | 64U;
         USB_OTG_FS_OUTEP(0)->DOEPCTL |= USB_OTG_DOEPCTL_EPENA | USB_OTG_DOEPCTL_CNAK;
-
-        /* Setup EP0 IN */
-        USB_OTG_FS_INEP(0)->DIEPCTL &= ~USB_OTG_DIEPCTL_MPSIZ; /* MPS = 64 bytes */
 
         /* Unmask Endpoint interrupts */
         USB_OTG_FS_DEV->DAINTMSK = (1U << 0) | (1U << 1) | (1U << 16) | (1U << 17);
@@ -143,7 +159,9 @@ void OTG_FS_IRQHandler(void)
     /* Enumeration Done */
     if (gintsts & USB_OTG_GINTSTS_ENUMDNE) {
         USB_OTG_FS_GLOBAL->GINTSTS = USB_OTG_GINTSTS_ENUMDNE;
-        USB_OTG_FS_INEP(0)->DIEPCTL &= ~USB_OTG_DIEPCTL_MPSIZ;
+        /* Full-Speed device: EP0 MPS = 64 bytes on both directions */
+        USB_OTG_FS_INEP(0)->DIEPCTL =
+            (USB_OTG_FS_INEP(0)->DIEPCTL & ~USB_OTG_DIEPCTL_MPSIZ) | 64U;
     }
 
     /* RX FIFO non-empty */
@@ -177,12 +195,13 @@ void OTG_FS_IRQHandler(void)
                     }
                 }
             }
-            rx_len = bcnt;
+            rx_len = (bcnt < sizeof(rx_buffer)) ? (uint16_t)bcnt : (uint16_t)sizeof(rx_buffer);
         }
         else if (pktstatus == 0x04) {
-            /* SETUP completed */
+            /* SETUP completed.
+             * Dispatch the request BEFORE popping the data (already done
+             * above via 0x06) and re-arm EP0 OUT with a fresh transfer. */
             HIDUSB_SetupHandler((const USB_SetupPacket *)setup_buffer);
-            /* Re-arm EP0 OUT */
             USB_OTG_FS_OUTEP(0)->DOEPTSIZ = (3U << 29) | (1U << 19) | 64U;
             USB_OTG_FS_OUTEP(0)->DOEPCTL |= USB_OTG_DOEPCTL_EPENA | USB_OTG_DOEPCTL_CNAK;
         }
@@ -191,6 +210,8 @@ void OTG_FS_IRQHandler(void)
             if (ep == 0 && rx_len > 0) {
                 HIDUSB_HandleData(rx_buffer, rx_len);
                 rx_len = 0;
+            } else if (ep == 0) {
+                /* Empty OUT status stage: nothing to process */
             }
             /* Re-arm EP0 OUT */
             USB_OTG_FS_OUTEP(0)->DOEPTSIZ = (3U << 29) | (1U << 19) | 64U;
@@ -203,9 +224,11 @@ void OTG_FS_IRQHandler(void)
         uint32_t daint = USB_OTG_FS_DEV->DAINT;
         if (daint & (1U << 0)) {
             USB_OTG_FS_INEP(0)->DIEPINT = USB_OTG_FS_INEP(0)->DIEPINT;
-            if (pending_address) {
-                USB_OTG_FS_DEV->DCFG = (USB_OTG_FS_DEV->DCFG & ~USB_OTG_DCFG_DAD) | (pending_address << 4);
+            if (address_pending) {
+                USB_OTG_FS_DEV->DCFG = (USB_OTG_FS_DEV->DCFG & ~USB_OTG_DCFG_DAD) |
+                                       ((uint32_t)pending_address << USB_OTG_DCFG_DAD_Pos);
                 pending_address = 0;
+                address_pending = false;
             }
         }
         if (daint & (1U << 1)) {

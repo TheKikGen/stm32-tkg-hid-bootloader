@@ -19,21 +19,36 @@
 /* Flash size register on STM32F4 (returns size in KB, e.g. 256, 512, 1024) */
 #define FLASH_SIZE_REG             ((uint16_t *)0x1FFF7A22)
 
-/* Initial Stack Pointer verification: must point inside SRAM (0x20000000) or CCMRAM (0x10000000) */
+/* Highest Flash address of the F4 family (1 MB parts: 0x08000000-0x080FFFFF) */
+#define FLASH_END_ADDR             (FLASH_BASE_ADDR + 0x100000U)
+
+/* Initial stack pointer (MSP): must point inside SRAM (0x20000000..) or CCM */
+#define IS_VALID_USER_MSP(msp) \
+    ( (((uint32_t)(msp) >= SRAM_BASE_ADDR) && ((uint32_t)(msp) <= 0x20020000U)) || \
+      (((uint32_t)(msp) >= 0x10000000U) && ((uint32_t)(msp) <= 0x10010000U)) )
+
+/* Reset handler entry: inside the application Flash area (after the
+ * bootloader) and with the Thumb bit set. */
+#define IS_VALID_USER_RESET(reset) \
+    ( ((uint32_t)(reset) >= USER_ADDR) && \
+      ((uint32_t)(reset) < FLASH_END_ADDR) && \
+      (((uint32_t)(reset) & 1U) == 1U) )
+
+/* Check if a valid user application is present: MSP looks like RAM and the
+ * Reset handler is a valid Flash address (blank Flash 0xFFFFFFFF fails). */
 #define CHECK_USER_CODE(addr) \
-    (((*(volatile uint32_t *) (addr)) & 0xFFFC0000) != SRAM_BASE_ADDR && \
-     ((*(volatile uint32_t *) (addr)) & 0xFFFE0000) != 0x10000000)
+    ( !IS_VALID_USER_MSP(*(volatile uint32_t *)(addr)) || \
+      !IS_VALID_USER_RESET(*(volatile uint32_t *)((addr) + 4U)) )
 
 #define MAGIC_WORD1                0x424C
 
-static inline void delay_cycles(uint32_t count) {
-    while (count--) {
-        __asm__ volatile ("nop");
-    }
-}
+/* SysTick based delay, calibrated with SystemCoreClock (same scheme as F1) */
+void delay_us(uint32_t us);
+void delay_ms(uint32_t ms);
 
-#define SLEEP_M(ms) delay_cycles((uint32_t)(ms) * (SystemCoreClock / 8000))
-#define SLEEP_S(s)  SLEEP_M((s) * 1000)
+#define SLEEP_U(us) delay_us((uint32_t)(us))
+#define SLEEP_M(ms) delay_ms((uint32_t)(ms))
+#define SLEEP_S(s)  delay_ms((uint32_t)((s) * 1000U))
 
 typedef enum {
     BTL_WAITING  = 0,

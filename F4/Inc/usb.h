@@ -50,4 +50,8 @@ void USB_Shutdown(void);
 void USB_SendData(uint8_t ep, const uint8_t *data, uint16_t length);
 void OTG_FS_IRQHandler(void);
 
+/* Set a new USB device address. It must be applied after the status stage
+ * (EP0 IN ZLP) completes, so the request handler only records it here. */
+void USB_SetAddress(uint8_t address);
+
 #endif /* USB_H_ */

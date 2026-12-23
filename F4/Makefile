@@ -24,7 +24,7 @@ OBJS = $(addprefix $(BUILD_DIR)/,$(notdir $(C_SRCS:.c=.o)))
 CFLAGS += -mcpu=cortex-m4 -mthumb -mfloat-abi=soft -Wall -Os
 CFLAGS += -std=gnu99 -fno-common -static
 CFLAGS += -ffunction-sections -fdata-sections
-CFLAGS += -Wextra -Wshadow -Wno-unused-parameter -Wno-unused-variable -Wimplicit-function-declaration
+CFLAGS += -Wextra -Wundef -Wshadow -Wno-unused-parameter -Wno-unused-variable -Wimplicit-function-declaration
 CFLAGS += -Wredundant-decls -Wstrict-prototypes -Wmissing-prototypes
 CFLAGS += $(INCLUDE_DIRS)
 CFLAGS += -D$(DEVICE)
@@ -90,4 +90,4 @@ $(BUILD_DIR)/%.o: %.c
 	$(Q)$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
-	$(RM) -r $(BUILD_DIR)
+	rm -f -r $(BUILD_DIR)

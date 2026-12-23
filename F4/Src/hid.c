@@ -21,6 +21,7 @@ static uint8_t BlockBuffer[1024];
 static uint16_t BlockBytes = 0;
 static uint32_t CurrentBlock = 0;
 static uint8_t cksum = 0;
+static bool simul = false;
 
 static const uint16_t DeviceStatus = 0x0000;
 static uint16_t DeviceConfigured = 0;
@@ -166,8 +167,9 @@ void HIDUSB_SetupHandler(const USB_SetupPacket *setup)
     /* Handle HID Class Requests */
     if ((setup->bmRequestType & 0x60) == 0x20) {
         if (setup->bRequest == HID_REQUEST_SET_REPORT) {
-            /* Prepare EP0 OUT to receive 64-byte report data */
-            USB_OTG_FS_OUTEP_LOCAL(0)->DOEPTSIZ = (1U << 19) | 64U;
+            /* Prepare EP0 OUT to receive the report data (64 bytes) and
+             * arm it for one transfer (3 hc transfers as for SETUP). */
+            USB_OTG_FS_OUTEP_LOCAL(0)->DOEPTSIZ = (3U << 29) | (1U << 19) | 64U;
             USB_OTG_FS_OUTEP_LOCAL(0)->DOEPCTL |= USB_OTG_DOEPCTL_EPENA | USB_OTG_DOEPCTL_CNAK;
             return;
         }
@@ -179,6 +181,9 @@ void HIDUSB_SetupHandler(const USB_SetupPacket *setup)
     /* Handle Standard USB Requests */
     switch (setup->bRequest) {
     case USB_REQUEST_SET_ADDRESS:
+        /* Record the address and send the ZLP status stage; the actual
+         * DCFG.DAD update is done by the OTG ISR when EP0 IN completes. */
+        USB_SetAddress((uint8_t)setup->wValue);
         USB_SendData(0, NULL, 0); /* ZLP handshake */
         break;
 
@@ -262,17 +267,43 @@ void HIDUSB_HandleData(const uint8_t *data, uint32_t length)
     }
 
     if (cmd == CMD_END) {
+        /* Flush a pending partial block (zero padded to 1024) so that a
+         * firmware whose size is not a multiple of 1024 is written. */
+        if (BlockBytes > 0) {
+            memset(BlockBuffer + BlockBytes, 0, 1024 - BlockBytes);
+            if (!simul) {
+                FLASH_WriteBlock(USER_ADDR + (CurrentBlock * 1024), BlockBuffer, 1024);
+            }
+            for (uint32_t i = 0; i < 1024; i++) {
+                cksum ^= BlockBuffer[i];
+            }
+            CurrentBlock++;
+            BlockBytes = 0;
+        }
+
         uint8_t endAck[8];
         memset(endAck, 0, sizeof(endAck));
         endAck[0] = cksum;
         endAck[7] = CMD_END;
         USB_SendData(1, endAck, 8);
-        SLEEP_M(20);
+        /* No blocking delay in the ISR: the main loop waits for the last
+         * transfer, shuts USB down and reboots. */
         BootloaderState = BTL_END;
         return;
     }
 
-    if (cmd == CMD_PAGE_OFFSET || cmd == CMD_SIMUL) {
+    if (cmd == CMD_SIMUL) {
+        simul = true;
+        uint8_t ackData[8];
+        memset(ackData, 0, sizeof(ackData));
+        ackData[7] = CMD_ACK;
+        USB_SendData(1, ackData, 8);
+        return;
+    }
+
+    if (cmd == CMD_PAGE_OFFSET) {
+        /* F4 application base is fixed to Sector 1; accept the command for
+         * protocol compatibility (ACK) but ignore the offset. */
         uint8_t ackData[8];
         memset(ackData, 0, sizeof(ackData));
         ackData[7] = CMD_ACK;
@@ -288,8 +319,10 @@ void HIDUSB_HandleData(const uint8_t *data, uint32_t length)
         BlockBytes += copyLen;
 
         if (BlockBytes >= 1024) {
-            uint32_t targetAddr = USER_ADDR + (CurrentBlock * 1024);
-            FLASH_WriteBlock(targetAddr, BlockBuffer, 1024);
+            if (!simul) {
+                uint32_t targetAddr = USER_ADDR + (CurrentBlock * 1024);
+                FLASH_WriteBlock(targetAddr, BlockBuffer, 1024);
+            }
 
             for (uint32_t i = 0; i < 1024; i++) {
                 cksum ^= BlockBuffer[i];
